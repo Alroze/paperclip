@@ -20,13 +20,15 @@ permissions:
   id-token: write   # cosign keyless OIDC
 
 env:
-  REGISTRY: ghcr.io/paperclipai
   VERSION: ${{ github.event.inputs.version || format('git-{0}', github.sha) }}
 
 jobs:
   build-and-sign:
     runs-on: ubuntu-22.04
     steps:
+      - name: Normalize container image namespace
+        run: echo "REGISTRY=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_ENV"
+
       - uses: actions/checkout@v7.0.1
 
       - name: Set up Docker Buildx

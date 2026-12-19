@@ -15,6 +15,7 @@ concurrency:
 
 jobs:
   refresh:
+    if: github.repository == 'paperclipai/paperclip'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: lockfile-refresh
