@@ -172,7 +172,7 @@ describe("managed install commands", () => {
     expect(runCommand.mock.calls.filter(([command, args]) => command === "curl" && args.includes("--output"))).toHaveLength(1);
     expect(runCommand.mock.calls.filter(([command, args]) => command === "corepack" && args[1] === "install")).toHaveLength(1);
     expect(runCommand.mock.calls.filter(([command, args]) => command === "corepack" && args.includes("pack"))).toHaveLength(2);
-    expect(runCommand.mock.calls.filter(([command, args]) => command === process.execPath && args[0]?.endsWith("prepare-bundled-package.mjs"))).toHaveLength(1);
+    expect(runCommand.mock.calls.filter(([command, args]) => command === process.execPath && args[0]?.endsWith("prepare-bundled-package.mjs"))).toHaveLength(2);
     expect(runCommand.mock.calls.filter(([command, args]) => command === "npm" && args[0] === "pack")).toHaveLength(2);
     const installCall = runCommand.mock.calls.find(([command, args]) => command === "npm" && args[0] === "install");
     expect(installCall?.[1].filter((arg) => arg.endsWith(".tgz"))).toHaveLength(4);
@@ -188,7 +188,7 @@ describe("managed install commands", () => {
       file === "corepack" ||
       (file === "npm" && args[0] === "pack") ||
       (file === process.execPath && args[0]?.endsWith("prepare-bundled-package.mjs")));
-    expect(buildCalls).toHaveLength(9);
+    expect(buildCalls).toHaveLength(10);
     for (const call of buildCalls) {
       const env = call[2]?.env;
       expect(env, `${call[0]} ${call[1].join(" ")} must run with an explicit env`).toBeDefined();
@@ -197,6 +197,18 @@ describe("managed install commands", () => {
     }
     const uiPackCall = buildCalls.find(([file, , options]) => file === "corepack" && options?.env?.PAPERCLIP_RELEASE_REUSE_UI_DIST === "1");
     expect(uiPackCall).toBeDefined();
+  });
+
+  it("stages the CLI's bundled dependencies before packing outside the pnpm workspace", async () => {
+    const runCommand = createGitCheckoutRunCommand("f".repeat(40));
+    await installGitPayload("Alroze/paperclip", "f".repeat(40), runCommand, resolveInstallStorePaths());
+    const prepareCall = runCommand.mock.calls.find(([file, args]) =>
+      file === process.execPath && args[0]?.endsWith("prepare-bundled-package.mjs") && args[1]?.endsWith(`${path.sep}cli`));
+    expect(prepareCall).toBeDefined();
+    const packCall = runCommand.mock.calls.find(([file, args]) => file === "npm" && args[0] === "pack" && args[1] === prepareCall?.[1][2]);
+    expect(packCall?.[1]).toContain("--ignore-scripts");
+    expect(packCall?.[2]?.cwd).not.toBe(prepareCall?.[1][1]);
+    expect(runCommand.mock.calls.indexOf(prepareCall!)).toBeLessThan(runCommand.mock.calls.indexOf(packCall!));
   });
 
   it.each([false, true])("runs bundled package prepack before staging its declared files (failure: %s)", async (failPrepack) => {
