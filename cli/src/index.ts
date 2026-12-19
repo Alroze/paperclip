@@ -86,8 +86,12 @@ program
   .option("--version <version>", "Install an exact published npm version")
   .option("--ref <ref>", "Install a GitHub branch, tag, or commit SHA")
   .option("--repo <owner/name>", "Override the GitHub repository used with --ref")
+  .option("--install-service", "Onboard and start the background service after installation")
   .option("-y, --yes", "Consent to git-ref code execution and supported shell PATH updates without prompting")
-  .action(installCommand);
+  .action(async (opts) => {
+    await installCommand(opts);
+    if (opts.installService) await onboard({ yes: opts.yes, installService: true });
+  });
 
 program
   .command("uninstall")

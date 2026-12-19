@@ -197,6 +197,27 @@ or follow the link to inspect the commit on GitHub.
 Opening the menu refreshes `/api/health` so the label reflects recent deploys.
 The label is hidden on other hosts and when commit metadata is unavailable.
 
+## Install a Fork
+
+From a prepared source checkout, use the managed git installer to build the fork,
+preserve its provenance, and onboard the default instance as a per-user service:
+
+```sh
+pnpm paperclipai install --repo Alroze/paperclip --ref master --yes --install-service
+```
+
+This requires the development prerequisites, including Corepack and the native
+build toolchain. `--yes` explicitly consents to executing the selected repository's
+dependency and build scripts. Use a full commit SHA instead of `master` to pin the
+installation. Existing instance configuration and secrets are preserved; a new
+instance defaults to loopback-only access. The service starts immediately and is
+enabled for login. On Linux, to keep it running after logout, explicitly enable
+linger with `paperclipai service install --enable-linger`.
+
+The git packaging path runs bundled packages' `prepack` hooks in the source
+checkout before staging their publish files, including the server's UI assets.
+It packs those staged files without rerunning source-only lifecycle scripts.
+
 ## One-Command Local Run
 
 For a first-time local install, you can bootstrap and run in one command:

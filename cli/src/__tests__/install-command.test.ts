@@ -193,9 +193,52 @@ describe("managed install commands", () => {
       const env = call[2]?.env;
       expect(env, `${call[0]} ${call[1].join(" ")} must run with an explicit env`).toBeDefined();
       expect(env, `${call[0]} ${call[1].join(" ")} must not inherit NODE_ENV`).not.toHaveProperty("NODE_ENV");
+      expect(env?.PAPERCLIP_BUILD_COMMIT).toBe(sha);
     }
     const uiPackCall = buildCalls.find(([file, , options]) => file === "corepack" && options?.env?.PAPERCLIP_RELEASE_REUSE_UI_DIST === "1");
     expect(uiPackCall).toBeDefined();
+  });
+
+  it.each([false, true])("runs bundled package prepack before staging its declared files (failure: %s)", async (failPrepack) => {
+    const sha = "e".repeat(40);
+    const checkoutRunner = createGitCheckoutRunCommand(sha);
+    let preparedUi = false;
+    const runCommand = vi.fn(async (file: string, args: string[], options?: Parameters<CommandRunner>[2]) => {
+      if (file === "tar") {
+        const result = await checkoutRunner(file, args, options);
+        const checkout = args[args.indexOf("-C") + 1];
+        const packagePath = path.join(checkout, "server", "package.json");
+        const manifest = JSON.parse(fs.readFileSync(packagePath, "utf8"));
+        manifest.bundleDependencies = ["express"];
+        manifest.scripts = { prepack: "pnpm run prepare:ui-dist && pnpm run build" };
+        fs.writeFileSync(packagePath, JSON.stringify(manifest));
+        return result;
+      }
+      if (file === "corepack" && args.includes("prepack")) {
+        expect(args).toEqual(["pnpm", "--dir", "server", "run", "prepack"]);
+        expect(options?.env?.PAPERCLIP_RELEASE_REUSE_UI_DIST).toBe("1");
+        preparedUi = true;
+        if (failPrepack) throw new Error("UI build failed");
+      }
+      if (file === process.execPath && args[0]?.endsWith("prepare-bundled-package.mjs") && args[1]?.endsWith("server")) {
+        if (!preparedUi) throw new Error("ENOENT: server/ui-dist was not prepared");
+      }
+      if (file === "npm" && args[0] === "pack" && args[1]?.endsWith("workspace-package-2")) {
+        expect(args).toContain("--ignore-scripts");
+        fs.writeFileSync(path.join(args[args.indexOf("--pack-destination") + 1], "paperclipai-server-0.3.1.tgz"), "package");
+        return { stdout: "", stderr: "" };
+      }
+      return checkoutRunner(file, args, options);
+    });
+    const paths = resolveInstallStorePaths();
+    const installation = installGitPayload("Alroze/paperclip", sha, runCommand, paths);
+    if (failPrepack) {
+      await expect(installation).rejects.toThrow("UI build failed");
+      expect(fs.existsSync(payloadPathFor(paths, "git", sha.slice(0, 12)))).toBe(false);
+    } else {
+      await expect(installation).resolves.toMatchObject({ version: "0.3.1", reused: false });
+    }
+    expect(preparedUi).toBe(true);
   });
 
   it("resolves the complete server workspace dependency closure in dependency order", () => {
