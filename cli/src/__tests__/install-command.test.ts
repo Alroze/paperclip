@@ -211,6 +211,29 @@ describe("managed install commands", () => {
     expect(runCommand.mock.calls.indexOf(prepareCall!)).toBeLessThan(runCommand.mock.calls.indexOf(packCall!));
   });
 
+  it("pins workspace references to each dependency's own version before bundled staging", async () => {
+    const checkoutRunner = createGitCheckoutRunCommand("f".repeat(40));
+    const runCommand = vi.fn(async (file: string, args: string[], options?: Parameters<CommandRunner>[2]) => {
+      if (file === "tar") {
+        const result = await checkoutRunner(file, args, options);
+        const checkout = args[args.indexOf("-C") + 1];
+        const sharedPath = path.join(checkout, "packages/shared/package.json");
+        fs.writeFileSync(sharedPath, JSON.stringify({ ...JSON.parse(fs.readFileSync(sharedPath, "utf8")), version: "1.0.0" }));
+        const dbPath = path.join(checkout, "packages/db/package.json");
+        fs.writeFileSync(dbPath, JSON.stringify({ ...JSON.parse(fs.readFileSync(dbPath, "utf8")), dependencies: { "@paperclipai/shared": "workspace:^" }, optionalDependencies: { "@paperclipai/shared": "workspace:~" }, peerDependencies: { "@paperclipai/shared": "workspace:*" } }));
+        return result;
+      }
+      if (file === process.execPath && args[0]?.endsWith("prepare-bundled-package.mjs") && args[1]?.endsWith(`${path.sep}db`)) {
+        const manifest = JSON.parse(fs.readFileSync(path.join(args[1], "package.json"), "utf8"));
+        expect(manifest.dependencies["@paperclipai/shared"]).toBe("^1.0.0");
+        expect(manifest.optionalDependencies["@paperclipai/shared"]).toBe("~1.0.0");
+        expect(manifest.peerDependencies["@paperclipai/shared"]).toBe("1.0.0");
+      }
+      return checkoutRunner(file, args, options);
+    });
+    await installGitPayload("Alroze/paperclip", "f".repeat(40), runCommand, resolveInstallStorePaths());
+  });
+
   it.each([false, true])("runs bundled package prepack before staging its declared files (failure: %s)", async (failPrepack) => {
     const sha = "e".repeat(40);
     const checkoutRunner = createGitCheckoutRunCommand(sha);

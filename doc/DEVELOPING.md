@@ -218,6 +218,8 @@ The git packaging path runs bundled packages' `prepack` hooks in the source
 checkout before staging their publish files, including the server's UI assets.
 It also stages the release runtime skills and the CLI's bundled dependencies,
 then packs the prepared files without rerunning source-only lifecycle scripts.
+Workspace references use each dependency's own version, including independently
+versioned packages such as the plugin SDK.
 
 ## One-Command Local Run
 

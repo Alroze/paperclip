@@ -282,9 +282,21 @@ export async function installGitPayload(repo: string, sha: string, runCommand: C
     await runCommand("corepack", ["pnpm", "-r", "--filter", "@paperclipai/server...", "--if-present", "run", "build"], { cwd: checkoutPath, env: buildEnv(), maxBuffer: 32 * 1024 * 1024 });
     const metadata = JSON.parse(fs.readFileSync(path.join(checkoutPath, "cli", "package.json"), "utf8")) as { version: string };
     const workspacePackages = resolveGitInstallWorkspacePackages(checkoutPath);
+    const workspaceVersions = new Map(workspacePackages.map((entry) => [entry.name, JSON.parse(fs.readFileSync(path.join(checkoutPath, entry.dir, "package.json"), "utf8")).version as string]));
     for (const [index, workspacePackage] of workspacePackages.entries()) {
       const packageDir = path.join(checkoutPath, workspacePackage.dir);
-      const packageJson = JSON.parse(fs.readFileSync(path.join(packageDir, "package.json"), "utf8")) as { bundleDependencies?: string[]; bundledDependencies?: string[]; scripts?: Record<string, string>; files?: string[] };
+      const packageJson = JSON.parse(fs.readFileSync(path.join(packageDir, "package.json"), "utf8")) as { bundleDependencies?: string[]; bundledDependencies?: string[]; scripts?: Record<string, string>; files?: string[]; dependencies?: Record<string, string>; optionalDependencies?: Record<string, string>; peerDependencies?: Record<string, string> };
+      for (const section of ["dependencies", "optionalDependencies", "peerDependencies"] as const) {
+        const dependencies = packageJson[section] ?? {};
+        for (const [name, specifier] of Object.entries(dependencies)) {
+          if (!specifier.startsWith("workspace:")) continue;
+          const version = workspaceVersions.get(name);
+          if (!version) throw new Error(`Git install cannot resolve workspace dependency ${name} for ${workspacePackage.name}.`);
+          const range = specifier.slice("workspace:".length);
+          dependencies[name] = ["*", "^", "~"].includes(range) ? `${range === "*" ? "" : range}${version}` : range;
+        }
+      }
+      fs.writeFileSync(path.join(packageDir, "package.json"), `${JSON.stringify(packageJson, null, 2)}\n`);
       if (packageJson.files?.includes("skills") && ["server", "packages/adapters/claude-local", "packages/adapters/codex-local"].includes(workspacePackage.dir)) {
         fs.cpSync(path.join(checkoutPath, "skills"), path.join(packageDir, "skills"), { recursive: true });
       }
