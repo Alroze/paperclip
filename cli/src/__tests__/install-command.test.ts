@@ -211,7 +211,10 @@ describe("managed install commands", () => {
         const manifest = JSON.parse(fs.readFileSync(packagePath, "utf8"));
         manifest.bundleDependencies = ["express"];
         manifest.scripts = { prepack: "pnpm run prepare:ui-dist && pnpm run build" };
+        manifest.files = ["ui-dist", "skills"];
         fs.writeFileSync(packagePath, JSON.stringify(manifest));
+        fs.mkdirSync(path.join(checkout, "skills", "paperclip"), { recursive: true });
+        fs.writeFileSync(path.join(checkout, "skills", "paperclip", "SKILL.md"), "runtime skills");
         return result;
       }
       if (file === "corepack" && args.includes("prepack")) {
@@ -222,6 +225,7 @@ describe("managed install commands", () => {
       }
       if (file === process.execPath && args[0]?.endsWith("prepare-bundled-package.mjs") && args[1]?.endsWith("server")) {
         if (!preparedUi) throw new Error("ENOENT: server/ui-dist was not prepared");
+        expect(fs.readFileSync(path.join(args[1], "skills", "paperclip", "SKILL.md"), "utf8")).toBe("runtime skills");
       }
       if (file === "npm" && args[0] === "pack" && args[1]?.endsWith("workspace-package-2")) {
         expect(args).toContain("--ignore-scripts");

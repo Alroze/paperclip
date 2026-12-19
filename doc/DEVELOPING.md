@@ -216,7 +216,8 @@ linger with `paperclipai service install --enable-linger`.
 
 The git packaging path runs bundled packages' `prepack` hooks in the source
 checkout before staging their publish files, including the server's UI assets.
-It packs those staged files without rerunning source-only lifecycle scripts.
+It also stages the release runtime skills and packs the prepared files without
+rerunning source-only lifecycle scripts.
 
 ## One-Command Local Run
 
