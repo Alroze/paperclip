@@ -43,7 +43,15 @@ export async function runCommandWithDiagnostics(
   options?: Parameters<typeof execFileAsync>[2],
 ): Promise<{ stdout: string; stderr: string }> {
   try {
-    return await execFileAsync(file, args, { ...options, encoding: "utf8" });
+    const previousUmask = process.umask();
+    let command: Promise<{ stdout: string; stderr: string }>;
+    try {
+      process.umask(previousUmask | 0o022);
+      command = execFileAsync(file, args, { ...options, encoding: "utf8" });
+    } finally {
+      process.umask(previousUmask);
+    }
+    return await command;
   } catch (error) {
     const stderr = error && typeof error === "object" && "stderr" in error && typeof error.stderr === "string"
       ? error.stderr.trim()

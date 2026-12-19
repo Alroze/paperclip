@@ -220,6 +220,8 @@ It also stages the release runtime skills and the CLI's bundled dependencies,
 then packs the prepared files without rerunning source-only lifecycle scripts.
 Workspace references use each dependency's own version, including independently
 versioned packages such as the plugin SDK.
+Installer subprocesses also mask group/world write permissions so runtime binary
+verification remains safe even when the calling shell uses a permissive umask.
 
 ## One-Command Local Run
 

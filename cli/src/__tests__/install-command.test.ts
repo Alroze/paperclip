@@ -306,6 +306,18 @@ describe("managed install commands", () => {
       .rejects.toThrow("unsupported workspace dependency");
   });
 
+  it.each([0o002, 0o077])("masks writable child executables without changing the caller's umask (%s)", async (umask) => {
+    const previousUmask = process.umask(umask);
+    try {
+      const command = runCommandWithDiagnostics(process.execPath, ["-e", "process.stdout.write(String(process.umask()))"]);
+      expect(process.umask()).toBe(umask);
+      expect((await command).stdout).toBe(String(umask | 0o022));
+      expect(process.umask()).toBe(umask);
+    } finally {
+      process.umask(previousUmask);
+    }
+  });
+
   it("installs through the shim, reports provenance, and uninstalls without deleting user data", async () => {
     const version = "2026.720.0";
     const runCommand = vi.fn(async (file: string, args: string[], _options?: unknown) => {
