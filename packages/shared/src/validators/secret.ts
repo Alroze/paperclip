@@ -303,6 +303,14 @@ export const awsSecretsManagerProviderConfigSchema = z.object({
   environmentTag: optionalSafeShortText,
 }).strict();
 
+export const bitwardenSecretsManagerProviderConfigSchema = z.object({
+  organizationId: z.string().trim().regex(
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+    "Invalid Bitwarden organization ID",
+  ),
+  region: z.enum(["US", "EU"]).optional().nullable(),
+}).strict();
+
 export const gcpSecretManagerProviderConfigSchema = z.object({
   projectId: z.string().trim().min(1).max(128).regex(/^[a-z][a-z0-9-]{4,127}$/).optional().nullable(),
   location: optionalSafeShortText,
@@ -358,6 +366,7 @@ export const vaultProviderConfigSchema = z.object({
 export const secretProviderConfigPayloadSchema = z.discriminatedUnion("provider", [
   z.object({ provider: z.literal("local_encrypted"), config: localEncryptedProviderConfigSchema }),
   z.object({ provider: z.literal("aws_secrets_manager"), config: awsSecretsManagerProviderConfigSchema }),
+  z.object({ provider: z.literal("bitwarden_secrets_manager"), config: bitwardenSecretsManagerProviderConfigSchema }),
   z.object({ provider: z.literal("gcp_secret_manager"), config: gcpSecretManagerProviderConfigSchema }),
   z.object({ provider: z.literal("vault"), config: vaultProviderConfigSchema }),
 ]);

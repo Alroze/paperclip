@@ -5,14 +5,14 @@ const outages = new WeakSet<HttpError>();
 
 /**
  * True when a secret provider error means a company's remote vault could not
- * be reached (connection timeout, DNS failure, reset). Only AWS Secrets
- * Manager classifies network failures this way; the local encrypted provider
+ * be reached (connection timeout, DNS failure, reset). Only the remote
+ * vault providers (AWS Secrets Manager, Bitwarden Secrets Manager) classify network failures this way; the local encrypted provider
  * uses the same code for local key I/O, which is a server fault.
  */
 export function isRemoteSecretProviderOutageCause(error: unknown): boolean {
   return (
     isSecretProviderClientError(error) &&
-    error.provider === "aws_secrets_manager" &&
+    (error.provider === "aws_secrets_manager" || error.provider === "bitwarden_secrets_manager") &&
     error.code === "provider_unavailable"
   );
 }
