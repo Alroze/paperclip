@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { ChevronRight } from "lucide-react";
+import { CopyText } from "@/components/CopyText";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { cn } from "../../lib/utils";
 
@@ -11,17 +12,20 @@ const HELP = {
 };
 
 const TOKEN_FILE_EXAMPLE = [
-  "install -m 600 /dev/null \"$PAPERCLIP_HOME/bitwarden-token\"",
-  "printf '%s' '<access token>' > \"$PAPERCLIP_HOME/bitwarden-token\"",
+  "umask 077",
+  "mkdir -p ~/.paperclip",
+  "cat > ~/.paperclip/bitwarden-token",
+  "# paste the access token, press Enter, then Ctrl-D",
 ].join("\n");
 
 const SYSTEMD_EXAMPLE = [
-  "# systemctl edit paperclip",
-  "[Service]",
-  "Environment=PAPERCLIP_SECRETS_BITWARDEN_ACCESS_TOKEN_FILE=%h/bitwarden-token",
+  "systemctl --user edit paperclipai",
   "",
-  "# then: systemctl restart paperclip",
+  "[Service]",
+  "Environment=PAPERCLIP_SECRETS_BITWARDEN_ACCESS_TOKEN_FILE=%h/.paperclip/bitwarden-token",
 ].join("\n");
+
+const RESTART_EXAMPLE = "paperclipai service restart";
 
 export interface BitwardenSetupHint {
   title: string;
@@ -91,9 +95,19 @@ function Step({ title, children }: { title: string; children: React.ReactNode })
 
 function Code({ children }: { children: string }) {
   return (
-    <pre className="overflow-x-auto rounded-md bg-muted px-2.5 py-2 font-mono text-xs text-foreground select-all">
-      {children}
-    </pre>
+    <div className="relative">
+      <pre className="overflow-x-auto whitespace-pre-wrap break-all rounded-md bg-muted py-2 pl-2.5 pr-16 font-mono text-xs text-foreground">
+        {children}
+      </pre>
+      <CopyText
+        text={children}
+        ariaLabel="Copy command"
+        containerClassName="absolute right-1.5 top-1.5"
+        className="rounded border border-border bg-background px-1.5 py-0.5 text-xs text-foreground hover:bg-accent"
+      >
+        Copy
+      </CopyText>
+    </div>
   );
 }
 
@@ -140,14 +154,21 @@ export function BitwardenSetupGuide({ sync }: { sync?: boolean }) {
       <Step title="Put the access token on the server">
         <p>
           The token is never entered in Paperclip. Paperclip reads it from the server environment, so it does not appear in
-          this form, the database or any API response. Save it to a file readable only by the service user:
+          this form, the database or any API response. Save it to a file readable only by the service user. Pasting it into{" "}
+          <code className="font-mono">cat</code> keeps it out of your shell history, which a command with the token in it would not:
         </p>
         <Code>{TOKEN_FILE_EXAMPLE}</Code>
-        <p>Point the service at it, for example with a systemd drop-in, then restart Paperclip:</p>
-        <Code>{SYSTEMD_EXAMPLE}</Code>
         <p>
-          Or set <code className="font-mono">PAPERCLIP_SECRETS_BITWARDEN_ACCESS_TOKEN</code> directly. Use "Check connection"
-          afterwards to confirm.
+          If you installed Paperclip with <code className="font-mono">paperclipai service install</code>, it runs as a systemd
+          user unit named <code className="font-mono">paperclipai</code>. Point it at the file (<code className="font-mono">%h</code>{" "}
+          is the service user's home directory; adjust the path if your instance home differs), then restart:
+        </p>
+        <Code>{SYSTEMD_EXAMPLE}</Code>
+        <Code>{RESTART_EXAMPLE}</Code>
+        <p>
+          With another process manager, set <code className="font-mono">PAPERCLIP_SECRETS_BITWARDEN_ACCESS_TOKEN_FILE</code>{" "}
+          (or <code className="font-mono">PAPERCLIP_SECRETS_BITWARDEN_ACCESS_TOKEN</code>) in the service environment and
+          restart it. Use "Check connection" afterwards to confirm.
         </p>
       </Step>
       {sync ? (
