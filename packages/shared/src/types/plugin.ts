@@ -698,6 +698,15 @@ export interface PluginObjectReferenceRefreshPolicy {
   staleAfterSeconds?: number;
 }
 
+export interface PluginGitProviderDeclaration {
+  /** Stable provider key such as "azure-devops". Used as the project workspace `remoteProvider`. */
+  providerKey: string;
+  /** Human-readable provider name shown in operator-facing surfaces. */
+  displayName: string;
+  /** HTTPS git hosts served by this provider: exact hostnames or `*.domain` suffix patterns. */
+  hosts: string[];
+}
+
 export interface PluginObjectReferenceProviderDeclaration {
   /** Stable provider key such as "github", "linear", or "mocktracker". */
   providerKey: string;
@@ -819,6 +828,8 @@ export interface PaperclipPluginManifestV1 {
   localFolders?: PluginLocalFolderDeclaration[];
   /** External object reference providers this plugin contributes. */
   objectReferences?: PluginObjectReferenceProviderDeclaration[];
+  /** Git hosting providers this plugin serves. Requires `git.credentials.provide` capability. */
+  gitProviders?: PluginGitProviderDeclaration[];
   /**
    * Legacy top-level launcher declarations.
    * Prefer `ui.launchers` for new manifests.

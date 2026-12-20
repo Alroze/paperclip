@@ -1641,6 +1641,7 @@ export const PLUGIN_CAPABILITIES = [
   "external.objects.read",
   "external.objects.write",
   "external.objects.refresh",
+  "git.credentials.provide",
   // Plugin State
   "plugin.state.read",
   "plugin.state.write",
