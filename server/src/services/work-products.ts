@@ -12,8 +12,10 @@ import { notifyTerminalWorkspaceWork } from "./terminal-workspace-work.js";
 import {
   createPullRequestMergeDetailsResolver,
   extractGitHubPullRequestReferences,
+  type PullRequestMergeDetails,
   type PullRequestMergeDetailsResolver,
 } from "./github-pull-request-merge.js";
+import { createPluginPullRequestResolver, extractPluginPullRequestReferences } from "./plugin-git-pull-requests.js";
 import {
   createGitHubCommitDiffDetailsResolver,
   extractGitHubCommitReference,
@@ -100,9 +102,15 @@ export function enrichWorkProductMetadataWithDiff(
   };
 }
 
+export type PluginPullRequestWorkProductResolver = (
+  companyId: string,
+  values: readonly unknown[],
+) => Promise<{ url: string; details: PullRequestMergeDetails } | null>;
+
 export async function refreshPullRequestWorkProductMetadata(
   products: IssueWorkProduct[],
   resolvePullRequestDetails: PullRequestMergeDetailsResolver,
+  resolvePluginPullRequest?: PluginPullRequestWorkProductResolver,
 ): Promise<IssueWorkProduct[]> {
   return await Promise.all(products.map(async (product) => {
     if (product.type !== "pull_request") return product;
@@ -116,7 +124,31 @@ export async function refreshPullRequestWorkProductMetadata(
       repo && number ? `${repo}#${number}` : null,
     ]);
     const reference = references[0];
-    if (!reference) return product;
+    if (!reference) {
+      if (!resolvePluginPullRequest) return product;
+      try {
+        const resolved = await resolvePluginPullRequest(product.companyId, [
+          product.url, typeof metadata.url === "string" ? metadata.url : null,
+        ]);
+        if (!resolved?.details.workProductState) return product;
+        const details = resolved.details;
+        return {
+          ...product,
+          metadata: {
+            ...metadata,
+            ...(details.baseRef ? { baseRef: details.baseRef } : {}),
+            ...(details.headRef ? { headRef: details.headRef } : {}),
+            ...(nonNegativeInteger(details.additions) === null ? {} : { additions: details.additions }),
+            ...(nonNegativeInteger(details.deletions) === null ? {} : { deletions: details.deletions }),
+            ...(nonNegativeInteger(details.changedFiles) === null ? {} : { changedFiles: details.changedFiles }),
+            state: details.workProductState,
+            draft: details.workProductState === "draft" || details.draft === true,
+          },
+        };
+      } catch {
+        return product;
+      }
+    }
     try {
       const details = await resolvePullRequestDetails(product.companyId, reference);
       if (!details.workProductState) return product;
@@ -262,6 +294,11 @@ export function workProductService(
   } = {},
 ) {
   const resolvePullRequestDetails = opts.resolvePullRequestDetails ?? createPullRequestMergeDetailsResolver(db);
+  const pluginPullRequests = createPluginPullRequestResolver(db);
+  const resolvePluginPullRequest: PluginPullRequestWorkProductResolver = async (companyId, values) => {
+    const [reference] = extractPluginPullRequestReferences(await pluginPullRequests.claimsFor(companyId), values);
+    return reference ? { url: reference.url, details: await pluginPullRequests.resolveDetails(companyId, reference) } : null;
+  };
   const resolveCommitDetails = opts.resolveCommitDetails ?? createGitHubCommitDiffDetailsResolver(db);
   return {
     listPullRequestsForIssues: async (companyId: string, issueIds: string[]) => {
@@ -318,7 +355,7 @@ export function workProductService(
         .orderBy(desc(issueWorkProducts.isPrimary), desc(issueWorkProducts.updatedAt)));
       const reconciled = reconcileJoinedWorkProductRows(rows);
       return options.refreshPullRequests
-        ? refreshPullRequestWorkProductMetadata(reconciled, resolvePullRequestDetails)
+        ? refreshPullRequestWorkProductMetadata(reconciled, resolvePullRequestDetails, resolvePluginPullRequest)
         : reconciled;
     },
 

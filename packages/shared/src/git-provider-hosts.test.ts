@@ -59,8 +59,9 @@ describe("gitProviders manifest validation", () => {
     expect(pluginManifestV1Schema.safeParse(manifest([provider(["dev.azure.com", "*.visualstudio.com"])])).success).toBe(true);
   });
 
-  it("requires the git.credentials.provide capability", () => {
+  it("requires a git provider capability", () => {
     expect(pluginManifestV1Schema.safeParse(manifest([provider(["dev.azure.com"])], ["jobs.schedule"])).success).toBe(false);
+    expect(pluginManifestV1Schema.safeParse(manifest([provider(["dev.azure.com"])], ["git.pull-requests.resolve"])).success).toBe(true);
   });
 
   it("rejects github hosts and the reserved github provider key", () => {

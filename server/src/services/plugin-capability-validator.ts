@@ -221,7 +221,6 @@ const FEATURE_CAPABILITIES: Record<string, PluginCapability> = {
   projects: "projects.managed",
   routines: "routines.managed",
   objectReferences: "external.objects.detect",
-  gitProviders: "git.credentials.provide",
 };
 
 // ---------------------------------------------------------------------------
@@ -484,6 +483,13 @@ export function pluginCapabilityValidator(): PluginCapabilityValidator {
             allMissing.push(requiredCap);
           }
         }
+      }
+
+      if (
+        (manifest.gitProviders?.length ?? 0) > 0 &&
+        !declared.has("git.credentials.provide") && !declared.has("git.pull-requests.resolve")
+      ) {
+        allMissing.push("git.credentials.provide");
       }
 
       if ((manifest.objectReferences?.length ?? 0) > 0) {
