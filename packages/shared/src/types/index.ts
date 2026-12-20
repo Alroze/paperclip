@@ -422,6 +422,7 @@ export type {
   Project,
   ProjectRepository,
   ProjectRepositoryOptions,
+  ProjectGitSourceProvider,
   ProjectEnvironmentOptions,
   ProjectGitAuthorization,
   ProjectAccessMember,

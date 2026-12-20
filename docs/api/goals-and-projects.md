@@ -112,6 +112,25 @@ one of `repositoryIds`, or the request returns `400`. When you omit it, the
 current primary stays. If you remove the primary, the oldest remaining
 workspace becomes primary.
 
+### Repositories on other git hosts
+
+```text
+GET /api/companies/{companyId}/git-source-providers
+PUT /api/projects/{projectId}/git-sources
+{"sources": [{"url": "https://git.example.com/team/repo"}], "defaultUrl": "https://git.example.com/team/repo"}
+```
+
+`sources` replaces the project's non-GitHub repositories. Each `url` must be an
+HTTPS repository URL without credentials, port, query, or fragment; GitHub URLs
+are rejected and use `repositories` instead. A source whose host is served by a
+ready git provider plugin is stored with that provider's key as the workspace
+`remoteProvider`, and the plugin supplies its credentials; other hosts are stored
+with `remoteProvider: "git"` and are cloned anonymously. An optional
+`providerKey` must match the provider resolved from the host, or the request
+returns `422`. `GET .../git-source-providers` lists the providers and hosts
+available to the company. GitHub repositories and workspaces without a git
+source are not changed by this endpoint.
+
 ### GitHub authorization for private repositories
 
 Reuse an existing personal connection for background project provisioning:
