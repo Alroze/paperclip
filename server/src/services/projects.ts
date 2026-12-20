@@ -1035,6 +1035,50 @@ export function projectService(db: Db, options: { captureWorkspaceUpdates?: bool
       });
     },
 
+    replaceGitSources: async (
+      projectId: string,
+      sources: Array<{ id: string; url: string; name: string; providerKey: string }>,
+      defaultSourceId?: string,
+    ): Promise<ProjectWithGoals | null> => {
+      return db.transaction(async (tx) => {
+        const project = await lockProjectRootMutation(tx, projectId);
+        if (!project) return null;
+        const service = projectService(tx as unknown as Db, { captureWorkspaceUpdates: false });
+        const existing = await service.listWorkspaces(projectId);
+        const ids = new Set(sources.map((source) => source.id));
+        for (const workspace of existing) {
+          const sourceId = workspace.metadata?.gitSourceId;
+          if (typeof sourceId !== "string" || ids.has(sourceId)) continue;
+          if (workspace.cwd || workspace.remoteWorkspaceRef) {
+            const { gitSourceId: _id, gitSourceProvider: _provider, ...metadata } = workspace.metadata!;
+            await service.updateWorkspace(projectId, workspace.id, { repoUrl: null, remoteProvider: null, metadata });
+          } else await service.removeWorkspace(projectId, workspace.id);
+        }
+        for (const source of sources) {
+          const metadata = { gitSourceId: source.id, gitSourceProvider: source.providerKey };
+          const retained = existing.find((workspace) => workspace.metadata?.gitSourceId === source.id);
+          if (retained) {
+            if (retained.repoUrl !== source.url || retained.name !== source.name || retained.remoteProvider !== source.providerKey) {
+              await service.updateWorkspace(projectId, retained.id, {
+                name: source.name, repoUrl: source.url, remoteProvider: source.providerKey, metadata: { ...retained.metadata, ...metadata },
+              });
+            }
+            continue;
+          }
+          await service.createWorkspace(projectId, {
+            name: source.name, repoUrl: source.url, remoteProvider: source.providerKey, metadata,
+          });
+        }
+        if (defaultSourceId) {
+          const target = (await service.listWorkspaces(projectId)).find((workspace) => workspace.metadata?.gitSourceId === defaultSourceId);
+          if (target && !target.isPrimary) await service.updateWorkspace(projectId, target.id, { isPrimary: true });
+        }
+        await tx.update(projects).set({ updatedAt: new Date() }).where(eq(projects.id, projectId));
+        await recordProjectLifecycleEvent(tx as unknown as Db, project.companyId, projectId);
+        return service.getById(projectId);
+      });
+    },
+
     create: createProject,
 
     update: async (

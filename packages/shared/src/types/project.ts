@@ -193,6 +193,13 @@ export interface ProjectRepository {
   connectionIds?: string[];
 }
 
+export interface ProjectGitSourceProvider {
+  providerKey: string;
+  displayName: string;
+  hosts: string[];
+  pluginKey: string;
+}
+
 export interface ProjectRepositoryOptions {
   connections?: Array<{ id: string; name: string }>;
   repositories: ProjectRepository[];

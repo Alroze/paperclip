@@ -11,7 +11,7 @@ import { ProjectRepositories } from "./ProjectRepositories";
 import { replayLeaks } from "@/lib/analytics/replay-recording.test-utils";
 import { ThemeProvider } from "@/context/ThemeContext";
 vi.mock("@/features/connections/ConnectionSetupFlow", () => ({ ConnectionSetupFlow: () => null }));
-vi.mock("@/api/projects", () => ({ projectsApi: { gitAuthorizationOptions: vi.fn(), gitAuthorization: vi.fn(), setRepositories: vi.fn() } }));
+vi.mock("@/api/projects", () => ({ projectsApi: { gitAuthorizationOptions: vi.fn(), gitAuthorization: vi.fn(), setRepositories: vi.fn(), gitSourceProviders: vi.fn(async () => []), setGitSources: vi.fn() } }));
 vi.mock("./ProjectRepositoryInput", () => ({ repositoryOptionsKey: (id: string) => ["repositories", id],
   ProjectRepositoryInput: ({ onChange, defaultId, onDefaultChange }: { onChange: (repos: unknown[]) => void; defaultId?: string; onDefaultChange?: (id: string) => void }) => <>
     <button type="button" onClick={() => onChange([{ id: "1", fullName: "team/private", url: "https://github.com/team/private", private: true, connections: [] }])}>Choose private repo</button>
