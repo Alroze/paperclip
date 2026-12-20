@@ -355,6 +355,8 @@ export type {
   PluginStreamsClient,
   PluginToolsClient,
   PluginConnectorsClient,
+  PluginConnectionsClient,
+  PluginConnectionSummary,
   ConnectionCredential,
   ToolRunConnection,
   ConnectorToolListConnection,

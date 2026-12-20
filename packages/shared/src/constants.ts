@@ -1679,6 +1679,7 @@ export const PLUGIN_CAPABILITIES = [
    * to operator-trusted plugins.
    */
   "mcp.broker.provide",
+  "connections.credentials.read",
   // UI
   "instance.settings.register",
   "ui.sidebar.register",

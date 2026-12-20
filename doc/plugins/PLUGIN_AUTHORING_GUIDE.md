@@ -204,6 +204,14 @@ candidates and return provider-stable identities. Implement
 Paperclip owns inline markdown rendering; plugins must not return React, HTML,
 or `dangerouslySetInnerHTML` content for inline references.
 
+## Connector sign-in with OAuth
+
+A plugin-served connector method (`transport: "plugin"`) can declare `auth: "oauth"` with customer-supplied endpoints. Declare `defaults.authorizationEndpoint`, `defaults.tokenEndpoint` and optionally `defaults.scopesHint` and `oauthClientSecretRequired`. Endpoint templates may use `{key}` placeholders that name properties of the method's `settingsSchema`, for example `https://login.example.com/{tenantId}/oauth2/v2.0/authorize`. Placeholder values are limited to letters, digits, dots, dashes and underscores. Paperclip-managed strategies (`oauthStrategy`) are not available to plugins.
+
+The operator registers their own OAuth client, enters its id and secret on the Connections page, and signs in through the same flow as built-in connectors. Tokens are stored as Paperclip secrets. The worker never reads the vault: tool handlers receive `runCtx.connection.credential`, which is `{ kind: "api_key", value }` or `{ kind: "oauth", accessToken, expiresAt? }`. Paperclip refreshes the token before the call and never passes the refresh token to the worker.
+
+For background work outside a tool call, declare `connectors.provide` and `connections.credentials.read`, then use `ctx.connections.list({ companyId })` to show the plugin's connections (non-secret metadata only) and `ctx.connections.getCredential({ companyId, connectionId })` to get a current credential. Only company-owned connections of the plugin's own connectors are available, each read is recorded in the activity log, and the result must never be logged.
+
 ## Git hosting providers
 
 A plugin can serve git hosts other than GitHub. Declare `gitProviders` in the
