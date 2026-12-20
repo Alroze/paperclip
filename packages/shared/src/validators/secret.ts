@@ -309,6 +309,10 @@ export const bitwardenSecretsManagerProviderConfigSchema = z.object({
     "Invalid Bitwarden organization ID",
   ),
   region: z.enum(["US", "EU"]).optional().nullable(),
+  projectId: z.string().trim().regex(
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+    "Invalid Bitwarden project ID",
+  ).optional().nullable(),
 }).strict();
 
 export const gcpSecretManagerProviderConfigSchema = z.object({
