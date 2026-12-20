@@ -131,3 +131,11 @@ Imported references may still fail during a future bound runtime resolution if
 the Paperclip runtime role can list the AWS secret but lacks
 `secretsmanager:GetSecretValue` or required KMS decrypt permission for that
 specific secret.
+
+## Bitwarden Secrets Manager
+
+Provider vaults with `provider: "bitwarden_secrets_manager"` use the same
+preview and import endpoints. `query` filters by secret key, `nextToken` is an
+opaque offset, and each candidate's `providerMetadata` carries only
+`projectName`. The candidate `externalRef` is the Bitwarden secret UUID. Values
+are never returned. See [Secrets](../deploy/secrets.md).
