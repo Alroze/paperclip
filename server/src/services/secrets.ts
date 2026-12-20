@@ -558,7 +558,9 @@ function safeRemoteProviderErrorDetails(
     context.operation !== "secret_provider_config.discovery.preview"
   ) {
     if (context.provider !== "aws_secrets_manager") {
-      return { code: error?.code ?? "provider_error" };
+      return context.provider === "bitwarden_secrets_manager"
+        ? { code: error?.code ?? "provider_error", provider: context.provider }
+        : { code: error?.code ?? "provider_error" };
     }
     const details: Record<string, unknown> = {
       code: error?.code ?? "provider_error",
@@ -3548,7 +3550,12 @@ function createSecretService(db: Db | DbTransaction) {
     provider: SecretProvider,
     metadata: Record<string, unknown> | null | undefined,
   ): Record<string, unknown> | null {
-    if (!metadata || provider !== "aws_secrets_manager") return null;
+    if (!metadata) return null;
+    if (provider === "bitwarden_secrets_manager") {
+      const projectName = metadata.projectName;
+      return typeof projectName === "string" && projectName ? { projectName } : null;
+    }
+    if (provider !== "aws_secrets_manager") return null;
     const safe: Record<string, unknown> = {};
     for (const key of ["createdDate", "lastAccessedDate", "lastChangedDate", "deletedDate"]) {
       const value = metadata[key];

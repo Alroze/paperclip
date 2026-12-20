@@ -44,6 +44,12 @@ describe("secret provider registry", () => {
           supportsExternalReferences: true,
           configured: false,
         }),
+        expect.objectContaining({
+          id: "bitwarden_secrets_manager",
+          requiresExternalRef: true,
+          supportsManagedValues: false,
+          supportsExternalReferences: true,
+        }),
       ]),
     );
   });

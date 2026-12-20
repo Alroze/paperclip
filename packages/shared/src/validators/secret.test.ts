@@ -142,6 +142,38 @@ describe("secret validators", () => {
     ).not.toThrow();
   });
 
+  it("validates Bitwarden Secrets Manager provider vault config", () => {
+    const organizationId = "11111111-2222-4333-8444-555555555555";
+    expect(() =>
+      createSecretProviderConfigSchema.parse({
+        provider: "bitwarden_secrets_manager",
+        displayName: "Bitwarden",
+        config: { organizationId, region: "EU" },
+      }),
+    ).not.toThrow();
+    expect(() =>
+      createSecretProviderConfigSchema.parse({
+        provider: "bitwarden_secrets_manager",
+        displayName: "Bitwarden",
+        config: { organizationId: "not-a-uuid" },
+      }),
+    ).toThrow();
+    expect(() =>
+      createSecretProviderConfigSchema.parse({
+        provider: "bitwarden_secrets_manager",
+        displayName: "Bitwarden",
+        config: { organizationId, region: "AP" },
+      }),
+    ).toThrow();
+    expect(() =>
+      createSecretProviderConfigSchema.parse({
+        provider: "bitwarden_secrets_manager",
+        displayName: "Bitwarden",
+        config: { organizationId, accessToken: "0.abc.def:ghi" },
+      }),
+    ).toThrow();
+  });
+
   it("accepts origin-only Vault provider vault addresses", () => {
     expect(() =>
       createSecretProviderConfigSchema.parse({

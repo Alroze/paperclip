@@ -23,6 +23,7 @@ import { isExpectedMcpConnectionFailure } from "../services/mcp-connection-failu
 import { isExpectedOAuthProviderFailure } from "../services/tool-access/oauth/provider-failure-diagnostics.js";
 import { isOpenRouterCatalogUnavailable } from "../services/openrouter-models.js";
 import { readAwsSecretsManagerOutage } from "../secrets/aws-secrets-manager-provider.js";
+import { readBitwardenSecretsManagerOutage } from "../secrets/bitwarden-secrets-manager-provider.js";
 import { isTransientUpgradeReadinessCensusMiss } from "../services/heartbeat/upgrade-readiness-census-miss.js";
 import { ENVIRONMENT_PROVIDER_UNAVAILABLE_CODE, readTransientSandboxCreationRefusal } from "../services/environment-provider-unavailable-error.js";
 import { isEndedDbPoolError } from "../database-retry.js";
@@ -430,10 +431,11 @@ export function errorHandler(
     return;
   }
 
-  const secretVaultOutage = readAwsSecretsManagerOutage(rootError);
+  const secretVaultOutage =
+    readAwsSecretsManagerOutage(rootError) ?? readBitwardenSecretsManagerOutage(rootError);
   if (secretVaultOutage) {
     logger.warn(
-      { method: req.method, route: req.route?.path, provider: "aws_secrets_manager", operation: secretVaultOutage.operation },
+      { method: req.method, route: req.route?.path, provider: isSecretProviderClientError(rootError) ? rootError.provider : "aws_secrets_manager", operation: secretVaultOutage.operation },
       "Secret provider vault was unreachable for a request",
     );
     if (!res.headersSent) {
