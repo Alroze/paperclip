@@ -35,6 +35,17 @@ function manifestFor(pluginKey: string) {
       schemaVersion: 1, slug: APP, name: "Boards", description: "Work boards", categories: ["developer"],
       branding: { logoUrl: "/brands/apps/api-key-generic.svg" }, urlPatterns: [],
       methods: [{
+        key: "roles", label: "Role tokens", transport: "plugin", auth: "api_key", ownershipModes: ["customer"],
+        whenToUse: "Per-role tokens.", guidanceMd: "Paste tokens.", riskTier: "S2",
+        credentialFields: [
+          { key: "author_token", label: "Author token", type: "password", required: false, secret: true, placeholder: "token" },
+          { key: "reviewer_token", label: "Reviewer token", type: "password", required: false, secret: true, placeholder: "token" },
+        ],
+        settingsSchema: { type: "object", properties: {}, additionalProperties: false },
+        tools: { kind: "static", list: [
+          { name: "list_boards", displayName: "List boards", description: "List boards.", risk: "read", parametersSchema: { type: "object" } },
+        ] },
+      }, {
         key: "sign-in", label: "Sign in", transport: "plugin", auth: "oauth", ownershipModes: ["customer"],
         whenToUse: "Sign in with your account.", guidanceMd: "Sign in.", riskTier: "S2",
         oauthClientSecretRequired: true,
@@ -215,5 +226,30 @@ const support = await getEmbeddedPostgresTestSupport();
     const call = f.calls.find(entry => entry.method === "executeTool")!;
     expect(call.params.runContext.connection.credential).toMatchObject({ kind: "oauth", accessToken: "access-1" });
     expect(JSON.stringify(call.params)).not.toContain("refresh-");
+  });
+
+  it("delivers every credential field of an API-key method, by key, to tool calls and background work", async () => {
+    const f = await setup();
+    const connected = await f.service.connectGalleryApp(f.company.id, {
+      galleryKey: SLUG, connectionMethodKey: "roles", settings: {},
+      credentialValues: { "credentials.author_token": "author-secret", "credentials.reviewer_token": "reviewer-secret" },
+    }, actor);
+    await f.service.finishGalleryAppConnection(f.company.id, connected.connectionId, {
+      enabledCatalogEntryIds: connected.catalog.map(entry => entry.id), askFirstCatalogEntryIds: [], access: { agentIds: [] } }, actor);
+    const credential = await getPluginConnectionCredential(db, { id: f.pluginRow.id, key: PLUGIN_KEY }, { companyId: f.company.id, connectionId: connected.connectionId });
+    expect(credential).toMatchObject({ kind: "api_key", values: { author_token: "author-secret", reviewer_token: "reviewer-secret" } });
+    expect(["author-secret", "reviewer-secret"]).toContain((credential as { value: string }).value);
+  });
+
+  it("accepts an API-key connection that fills only one optional credential field", async () => {
+    const f = await setup();
+    const connected = await f.service.connectGalleryApp(f.company.id, {
+      galleryKey: SLUG, connectionMethodKey: "roles", settings: {},
+      credentialValues: { "credentials.reviewer_token": "reviewer-secret" },
+    }, actor);
+    await f.service.finishGalleryAppConnection(f.company.id, connected.connectionId, {
+      enabledCatalogEntryIds: connected.catalog.map(entry => entry.id), askFirstCatalogEntryIds: [], access: { agentIds: [] } }, actor);
+    const credential = await getPluginConnectionCredential(db, { id: f.pluginRow.id, key: PLUGIN_KEY }, { companyId: f.company.id, connectionId: connected.connectionId });
+    expect(credential).toMatchObject({ kind: "api_key", value: "reviewer-secret", values: { reviewer_token: "reviewer-secret" } });
   });
 });

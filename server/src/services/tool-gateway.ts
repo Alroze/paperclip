@@ -6863,6 +6863,22 @@ export function createToolGatewayService(
     );
   }
 
+  type PluginApiKeyCredential = { kind: "api_key"; value: string; values: Record<string, string> };
+
+  async function resolvePluginApiKeyCredential(
+    session: ToolGatewaySession,
+    connection: typeof toolConnections.$inferSelect,
+    grant: typeof connectionGrants.$inferSelect,
+  ): Promise<PluginApiKeyCredential> {
+    const refs = grant.credentialSecretRefs.filter((candidate) => candidate.configPath.startsWith("credentials."));
+    if (refs.length === 0) throw new ToolGatewayHttpError(409, "Reconnect this connection to add its credential.", "grant_credential_missing");
+    const values: Record<string, string> = {};
+    for (const ref of refs) {
+      values[ref.configPath.slice("credentials.".length)] = await resolveGrantSecretValue(session, connection, grant, ref);
+    }
+    return { kind: "api_key", value: values[refs[0]!.configPath.slice("credentials.".length)]!, values };
+  }
+
   async function resolvePluginOAuthCredential(
     session: ToolGatewaySession,
     connection: typeof toolConnections.$inferSelect,
@@ -6911,13 +6927,11 @@ export function createToolGatewayService(
     executionTimeoutMs: number,
   ) {
     const grant = await resolveConnectionGrant(session, connection);
-    let credential: { kind: "api_key"; value: string } | { kind: "oauth"; accessToken: string; expiresAt?: string } | undefined;
+    let credential: PluginApiKeyCredential | { kind: "oauth"; accessToken: string; expiresAt?: string } | undefined;
     if (connection.authKind === "oauth") {
       credential = await resolvePluginOAuthCredential(session, connection, grant);
     } else if (connection.authKind === "api_key") {
-      const ref = grant.credentialSecretRefs.find((candidate) => candidate.configPath.startsWith("credentials."));
-      if (!ref) throw new ToolGatewayHttpError(409, "Reconnect this connection to add its credential.", "grant_credential_missing");
-      credential = { kind: "api_key", value: await resolveGrantSecretValue(session, connection, grant, ref) };
+      credential = await resolvePluginApiKeyCredential(session, connection, grant);
     }
     let result: Awaited<ReturnType<typeof executePluginConnectionWorkerTool>>;
     try {
@@ -13470,7 +13484,7 @@ export function createToolGatewayService(
     companyId: string;
     connectionId: string;
   }): Promise<
-    | { kind: "api_key"; value: string }
+    | PluginApiKeyCredential
     | { kind: "oauth"; accessToken: string; expiresAt?: string }
     | null
   > {
@@ -13516,9 +13530,7 @@ export function createToolGatewayService(
     } satisfies ToolGatewaySession;
     if (connection.authKind === "oauth") return resolvePluginOAuthCredential(session, connection, grant);
     if (connection.authKind === "api_key") {
-      const ref = grant.credentialSecretRefs.find((candidate) => candidate.configPath.startsWith("credentials."));
-      if (!ref) throw new ToolGatewayHttpError(409, "Reconnect this connection to add its credential.", "grant_credential_missing");
-      return { kind: "api_key", value: await resolveGrantSecretValue(session, connection, grant, ref) };
+      return resolvePluginApiKeyCredential(session, connection, grant);
     }
     return null;
   }

@@ -295,7 +295,13 @@ export interface ToolRunContext {
  * connection's credential.
  */
 export type ConnectionCredential =
-  | { kind: "api_key"; value: string }
+  | {
+      kind: "api_key";
+      /** The first credential field's value. */
+      value: string;
+      /** Every credential field of the method, by field key. */
+      values?: Record<string, string>;
+    }
   | {
       kind: "oauth";
       /** A current access token. The refresh token never leaves the host. */
