@@ -698,6 +698,7 @@ function buildProviderVaultConfig(form: ProviderVaultForm): Record<string, unkno
       return {
         organizationId: form.organizationId.trim(),
         region: form.region.trim().toUpperCase() || null,
+        projectId: compact(form.projectId),
       };
     case "gcp_secret_manager":
       return {
@@ -4134,6 +4135,7 @@ function ProviderVaultFields({
     return (
       <div className="grid gap-3 sm:grid-cols-2">
         <TextField label="Region" value={form.region} onChange={(value) => setField("region", value)} placeholder="US or EU" />
+        <TextField label="Project ID (optional)" value={form.projectId} onChange={(value) => setField("projectId", value)} placeholder="Lets Paperclip create secrets in this project" />
       </div>
     );
   }

@@ -14,8 +14,13 @@ const VALUE = "super-secret-plaintext-value";
 function gateway(overrides: Partial<BitwardenSecretsManagerGateway> = {}): BitwardenSecretsManagerGateway {
   return {
     async getSecretValue(id) {
-      return { id, organizationId: ORG, value: VALUE };
+      return { id, organizationId: ORG, key: "K", note: "", projectId: null, value: VALUE };
     },
+    async createSecret() {
+      return { id: SECRET_ID };
+    },
+    async updateSecret() {},
+    async deleteSecret() {},
     async listSecretIdentifiers() {
       return [
         { id: SECRET_ID, key: "OPENAI_API_KEY", organizationId: ORG },
@@ -24,7 +29,7 @@ function gateway(overrides: Partial<BitwardenSecretsManagerGateway> = {}): Bitwa
       ];
     },
     async getSecretPlacements(ids) {
-      return ids.map((id) => ({ id, projectId: "proj-1" }));
+      return ids.map((id) => ({ id, projectId: "proj-1", note: "" }));
     },
     async listProjects() {
       return [{ id: "proj-1", name: "Production" }];
@@ -83,7 +88,7 @@ describe("bitwardenSecretsManagerProvider", () => {
     const foreign = createBitwardenSecretsManagerProvider({
       gateway: gateway({
         async getSecretValue(id) {
-          return { id, organizationId: "99999999-2222-4333-8444-555555555555", value: VALUE };
+          return { id, organizationId: "99999999-2222-4333-8444-555555555555", key: "K", note: "", projectId: null, value: VALUE };
         },
       }),
     });
@@ -126,22 +131,174 @@ describe("bitwardenSecretsManagerProvider", () => {
     });
     const listed = await provider.listRemoteSecrets!({ providerConfig: vaultConfig() });
     expect(listed.secrets).toHaveLength(2);
-    expect(listed.secrets[0].metadata).toEqual({ projectName: null });
+    expect(listed.secrets[0].metadata).toMatchObject({ projectName: null });
   });
 
-  it("marks writes as unsupported", async () => {
+  const PROJECT = "99999999-aaaa-4bbb-8ccc-dddddddddddd";
+  const writeVault = () => vaultConfig({ organizationId: ORG, projectId: PROJECT });
+  const ctx = { companyId: "company-1", secretKey: "openai-key", secretName: "OpenAI", version: 1 };
+  const managedNote = (id = "vault-1", company = "company-1", key = "openai-key") =>
+    `paperclip:managed-by=paperclip\npaperclip:deployment-id=${id}\npaperclip:company-id=${company}\npaperclip:secret-key=${key}`;
+
+  it("describes managed and linked write support", () => {
     const provider = createBitwardenSecretsManagerProvider({ gateway: gateway() });
     expect(provider.descriptor()).toMatchObject({
       id: "bitwarden_secrets_manager",
       requiresExternalRef: true,
-      supportsManagedValues: false,
+      supportsManagedValues: true,
+      supportsExternalValueWrites: true,
       supportsExternalReferences: true,
     });
-    await expect(provider.createSecret({ value: "x" })).rejects.toThrow(/unsupported/);
-    await expect(provider.createVersion({ value: "x" })).rejects.toThrow(/unsupported/);
+  });
+
+  it("stays link-only for creates when the vault has no project", async () => {
+    const createSecret = vi.fn();
+    const provider = createBitwardenSecretsManagerProvider({ gateway: gateway({ createSecret }) });
     await expect(
-      provider.deleteOrArchive({ externalRef: SECRET_ID, mode: "delete", providerConfig: vaultConfig() }),
-    ).resolves.toBeUndefined();
+      provider.createSecret({ value: "x", context: ctx, providerConfig: vaultConfig() }),
+    ).rejects.toThrow(/link-only/);
+    expect(createSecret).not.toHaveBeenCalled();
+  });
+
+  it("creates a managed secret in the configured project with an ownership note", async () => {
+    const createSecret = vi.fn(async () => ({ id: SECRET_ID }));
+    const provider = createBitwardenSecretsManagerProvider({ gateway: gateway({ createSecret }) });
+    const prepared = await provider.createSecret({ value: VALUE, context: ctx, providerConfig: writeVault() });
+    expect(createSecret).toHaveBeenCalledWith({
+      organizationId: ORG,
+      key: "paperclip/vault-1/company-1/openai-key",
+      value: VALUE,
+      note: managedNote(),
+      projectIds: [PROJECT],
+    });
+    expect(prepared.material).toEqual({ scheme: "bitwarden_secrets_manager_v1", secretId: SECRET_ID, source: "managed" });
+    expect(prepared.providerVersionRef).toBeNull();
+    expect(JSON.stringify(prepared)).not.toContain(VALUE);
+  });
+
+  it("updates a managed secret in place only when it is marked for this scope", async () => {
+    const updateSecret = vi.fn(async () => {});
+    const record = (note: string) => async (id: string) => ({
+      id, organizationId: ORG, key: "paperclip/vault-1/company-1/openai-key", note, projectId: PROJECT, value: "old",
+    });
+    const ok = createBitwardenSecretsManagerProvider({
+      gateway: gateway({ getSecretValue: record(managedNote()), updateSecret }),
+    });
+    const prepared = await ok.createVersion({
+      value: "new-value", externalRef: SECRET_ID, context: ctx, providerConfig: writeVault(),
+    });
+    expect(updateSecret).toHaveBeenCalledWith({
+      organizationId: ORG, id: SECRET_ID, key: "paperclip/vault-1/company-1/openai-key",
+      value: "new-value", note: managedNote(), projectIds: [PROJECT],
+    });
+    expect(prepared.material).toMatchObject({ source: "managed" });
+
+    for (const note of ["", managedNote("other-vault"), managedNote("vault-1", "company-2")]) {
+      updateSecret.mockClear();
+      const bad = createBitwardenSecretsManagerProvider({
+        gateway: gateway({ getSecretValue: record(note), updateSecret }),
+      });
+      await expect(
+        bad.createVersion({ value: "x", externalRef: SECRET_ID, context: ctx, providerConfig: writeVault() }),
+      ).rejects.toThrow(/not marked as Paperclip-managed/);
+      expect(updateSecret).not.toHaveBeenCalled();
+    }
+  });
+
+  it("deletes managed secrets, archives them as a no-op, and never touches linked secrets", async () => {
+    const deleteSecret = vi.fn(async () => {});
+    const getSecretValue = async (id: string) => ({
+      id, organizationId: ORG, key: "k", note: managedNote(), projectId: PROJECT, value: "v",
+    });
+    const provider = createBitwardenSecretsManagerProvider({ gateway: gateway({ deleteSecret, getSecretValue }) });
+    const managed = { scheme: "bitwarden_secrets_manager_v1", secretId: SECRET_ID, source: "managed" };
+    const linked = { ...managed, source: "external_reference" };
+
+    await provider.deleteOrArchive({ material: managed, externalRef: SECRET_ID, mode: "archive", context: ctx, providerConfig: writeVault() });
+    await provider.deleteOrArchive({ material: linked, externalRef: SECRET_ID, mode: "delete", context: ctx, providerConfig: writeVault() });
+    await provider.deleteOrArchive({ material: linked, externalRef: SECRET_ID, mode: "archive", context: ctx, providerConfig: writeVault() });
+    expect(deleteSecret).not.toHaveBeenCalled();
+
+    await provider.deleteOrArchive({ material: managed, externalRef: SECRET_ID, mode: "delete", context: ctx, providerConfig: writeVault() });
+    expect(deleteSecret).toHaveBeenCalledWith(SECRET_ID);
+
+    deleteSecret.mockClear();
+    const unmarked = createBitwardenSecretsManagerProvider({ gateway: gateway({ deleteSecret }) });
+    await expect(
+      unmarked.deleteOrArchive({ material: managed, externalRef: SECRET_ID, mode: "delete", context: ctx, providerConfig: writeVault() }),
+    ).rejects.toThrow(/not marked/);
+    expect(deleteSecret).not.toHaveBeenCalled();
+  });
+
+  it("writes a new value to a linked secret keeping key, note and project", async () => {
+    const updateSecret = vi.fn(async () => {});
+    const provider = createBitwardenSecretsManagerProvider({
+      gateway: gateway({
+        async getSecretValue(id) {
+          return { id, organizationId: ORG, key: "OPENAI_API_KEY", note: "human note", projectId: PROJECT, value: "old" };
+        },
+        updateSecret,
+      }),
+    });
+    const prepared = await provider.updateExternalSecretValue!({
+      externalRef: SECRET_ID, value: "rotated", providerConfig: vaultConfig(),
+    });
+    expect(updateSecret).toHaveBeenCalledWith({
+      organizationId: ORG, id: SECRET_ID, key: "OPENAI_API_KEY", value: "rotated", note: "human note", projectIds: [PROJECT],
+    });
+    expect(prepared.material).toMatchObject({ source: "external_reference" });
+    expect(JSON.stringify(prepared)).not.toContain("rotated");
+
+    const managed = createBitwardenSecretsManagerProvider({
+      gateway: gateway({
+        async getSecretValue(id) {
+          return { id, organizationId: ORG, key: "k", note: managedNote(), projectId: PROJECT, value: "old" };
+        },
+        updateSecret,
+      }),
+    });
+    updateSecret.mockClear();
+    await expect(
+      managed.updateExternalSecretValue!({ externalRef: SECRET_ID, value: "x", providerConfig: vaultConfig() }),
+    ).rejects.toThrow(/Paperclip-managed/);
+    expect(updateSecret).not.toHaveBeenCalled();
+  });
+
+  it("refuses to link Paperclip-managed secrets and flags them in listings", async () => {
+    const provider = createBitwardenSecretsManagerProvider({
+      gateway: gateway({
+        async listSecretIdentifiers() {
+          return [{ id: SECRET_ID, key: "paperclip/vault-1/company-1/x", organizationId: ORG }];
+        },
+        async getSecretPlacements(ids) {
+          return ids.map((id) => ({ id, projectId: PROJECT, note: managedNote() }));
+        },
+        async getSecretValue(id) {
+          return { id, organizationId: ORG, key: "k", note: managedNote(), projectId: PROJECT, value: "v" };
+        },
+      }),
+    });
+    const listed = await provider.listRemoteSecrets!({ providerConfig: vaultConfig() });
+    expect(listed.secrets[0].metadata).toMatchObject({ paperclipManaged: true });
+    await expect(
+      provider.linkExternalSecret({ externalRef: SECRET_ID, providerConfig: vaultConfig() }),
+    ).rejects.toThrow(/Paperclip-managed/);
+  });
+
+  it("maps write denial to a clear access_denied message without leaking values", async () => {
+    const provider = createBitwardenSecretsManagerProvider({
+      gateway: gateway({
+        async createSecret() {
+          throw new Error(`403 Forbidden writing ${VALUE}`);
+        },
+      }),
+    });
+    const error = await provider
+      .createSecret({ value: VALUE, context: ctx, providerConfig: writeVault() })
+      .catch((e) => e);
+    expect(error.code).toBe("access_denied");
+    expect(error.message).toContain("write access");
+    expect(error.message).not.toContain(VALUE);
   });
 
   it("redacts the access token and values from thrown errors", async () => {

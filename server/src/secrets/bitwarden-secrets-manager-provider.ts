@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import type { DeploymentMode } from "@paperclipai/shared";
-import { unprocessable } from "../errors.js";
+import { HttpError, unprocessable } from "../errors.js";
 import type {
   PreparedSecretVersion,
+  SecretProviderWriteContext,
   RemoteSecretListResult,
   SecretProviderClientErrorCode,
   SecretProviderHealthCheck,
@@ -26,6 +27,11 @@ const TOKEN_ENV = "PAPERCLIP_SECRETS_BITWARDEN_ACCESS_TOKEN";
 const TOKEN_FILE_ENV = "PAPERCLIP_SECRETS_BITWARDEN_ACCESS_TOKEN_FILE";
 const ORG_ENV = "PAPERCLIP_SECRETS_BITWARDEN_ORGANIZATION_ID";
 const REGION_ENV = "PAPERCLIP_SECRETS_BITWARDEN_REGION";
+const PROJECT_ENV = "PAPERCLIP_SECRETS_BITWARDEN_PROJECT_ID";
+const DEPLOYMENT_ENV = "PAPERCLIP_SECRETS_BITWARDEN_DEPLOYMENT_ID";
+const MANAGED_KEY_PREFIX = "paperclip";
+const MAX_KEY_LENGTH = 400;
+const MANAGED_NOTE_MARKER = "paperclip:managed-by=paperclip";
 const CREDENTIAL_CUSTODY_WARNING =
   `The Bitwarden machine-account access token must be provided to the Paperclip server runtime through ${TOKEN_ENV} or ${TOKEN_FILE_ENV}. Do not store it in Paperclip company_secrets or provider vault config.`;
 
@@ -34,12 +40,14 @@ type BitwardenRegion = "US" | "EU";
 interface BitwardenMaterial extends StoredSecretVersionMaterial {
   scheme: typeof BITWARDEN_SCHEME;
   secretId: string;
-  source: "external_reference";
+  source: "managed" | "external_reference";
 }
 
 export interface BitwardenSecretsManagerConfig {
   organizationId: string;
   region: BitwardenRegion;
+  projectId: string | null;
+  deploymentId: string;
 }
 
 export interface BitwardenSecretIdentifier {
@@ -51,9 +59,35 @@ export interface BitwardenSecretIdentifier {
 export interface BitwardenSecretPlacement {
   id: string;
   projectId: string | null;
+  note: string;
+}
+
+export interface BitwardenSecretRecord {
+  id: string;
+  organizationId: string | null;
+  key: string;
+  note: string;
+  projectId: string | null;
+  value: string;
 }
 export interface BitwardenSecretsManagerGateway {
-  getSecretValue(id: string): Promise<{ id: string; organizationId: string | null; value: string }>;
+  getSecretValue(id: string): Promise<BitwardenSecretRecord>;
+  createSecret(input: {
+    organizationId: string;
+    key: string;
+    value: string;
+    note: string;
+    projectIds: string[];
+  }): Promise<{ id: string }>;
+  updateSecret(input: {
+    organizationId: string;
+    id: string;
+    key: string;
+    value: string;
+    note: string;
+    projectIds: string[];
+  }): Promise<void>;
+  deleteSecret(id: string): Promise<void>;
   listSecretIdentifiers(organizationId: string): Promise<BitwardenSecretIdentifier[]>;
   getSecretPlacements(ids: string[]): Promise<BitwardenSecretPlacement[]>;
   listProjects(organizationId: string): Promise<Array<{ id: string; name: string }>>;
@@ -91,7 +125,16 @@ function readProviderVaultConfig(input: SecretProviderVaultRuntimeConfig): Bitwa
   if (!organizationId || !UUID_PATTERN.test(organizationId)) {
     throw unprocessable("Bitwarden Secrets Manager provider vault requires non-secret config: organizationId");
   }
-  return { organizationId, region: normalizeRegion(input.config.region) };
+  const projectId = asOptionalNonEmptyString(input.config.projectId);
+  if (projectId && !UUID_PATTERN.test(projectId)) {
+    throw unprocessable("Bitwarden Secrets Manager provider vault projectId must be a UUID");
+  }
+  return {
+    organizationId,
+    region: normalizeRegion(input.config.region),
+    projectId: projectId?.toLowerCase() ?? null,
+    deploymentId: sanitizeKeySegment(input.id),
+  };
 }
 
 function loadEnvConfig(): BitwardenSecretsManagerConfig {
@@ -99,7 +142,80 @@ function loadEnvConfig(): BitwardenSecretsManagerConfig {
   if (!organizationId || !UUID_PATTERN.test(organizationId)) {
     throw unprocessable(`Bitwarden Secrets Manager provider requires ${ORG_ENV}`);
   }
-  return { organizationId, region: normalizeRegion(process.env[REGION_ENV]) };
+  const projectId = asOptionalNonEmptyString(process.env[PROJECT_ENV]);
+  if (projectId && !UUID_PATTERN.test(projectId)) {
+    throw unprocessable(`${PROJECT_ENV} must be a UUID`);
+  }
+  return {
+    organizationId,
+    region: normalizeRegion(process.env[REGION_ENV]),
+    projectId: projectId?.toLowerCase() ?? null,
+    deploymentId: sanitizeKeySegment(asOptionalNonEmptyString(process.env[DEPLOYMENT_ENV]) ?? "default"),
+  };
+}
+
+function sanitizeKeySegment(input: string): string {
+  return input.trim().replace(/[^A-Za-z0-9_+=.@-]+/g, "-").replace(/^-+|-+$/g, "");
+}
+
+function buildManagedSecretKey(
+  config: BitwardenSecretsManagerConfig,
+  context: Pick<SecretProviderWriteContext, "companyId" | "secretKey"> | undefined,
+): string {
+  if (!context) {
+    throw unprocessable("Bitwarden Secrets Manager provider requires secret context for managed values");
+  }
+  const key = [MANAGED_KEY_PREFIX, config.deploymentId, sanitizeKeySegment(context.companyId), sanitizeKeySegment(context.secretKey)]
+    .filter(Boolean)
+    .join("/");
+  if (key.length <= MAX_KEY_LENGTH) return key;
+  return `${key.slice(0, MAX_KEY_LENGTH - 17)}-${sha256Hex(key).slice(0, 16)}`;
+}
+
+function buildManagedNote(
+  config: BitwardenSecretsManagerConfig,
+  context: Pick<SecretProviderWriteContext, "companyId" | "secretKey">,
+): string {
+  return [
+    MANAGED_NOTE_MARKER,
+    `paperclip:deployment-id=${config.deploymentId}`,
+    `paperclip:company-id=${context.companyId}`,
+    `paperclip:secret-key=${context.secretKey}`,
+  ].join("\n");
+}
+
+function parseManagedNote(note: string | null | undefined): Map<string, string> | null {
+  if (!note || !note.includes(MANAGED_NOTE_MARKER)) return null;
+  const fields = new Map<string, string>();
+  for (const line of note.split(/\r?\n/)) {
+    const index = line.indexOf("=");
+    if (index > 0) fields.set(line.slice(0, index).trim(), line.slice(index + 1).trim());
+  }
+  return fields.get("paperclip:managed-by") === "paperclip" ? fields : null;
+}
+
+function isManagedForScope(
+  note: string | null | undefined,
+  config: BitwardenSecretsManagerConfig,
+  context?: Pick<SecretProviderWriteContext, "companyId" | "secretKey">,
+): boolean {
+  const fields = parseManagedNote(note);
+  if (!fields || fields.get("paperclip:deployment-id") !== config.deploymentId) return false;
+  if (!context) return true;
+  return (
+    fields.get("paperclip:company-id") === context.companyId &&
+    fields.get("paperclip:secret-key") === context.secretKey
+  );
+}
+
+const managedNoteCache = new Map<string, { managed: boolean; expiresAt: number }>();
+const MANAGED_NOTE_CACHE_TTL_MS = 60_000;
+
+function rememberManagedFlag(id: string, note: string | null | undefined) {
+  managedNoteCache.set(id.toLowerCase(), {
+    managed: parseManagedNote(note) !== null,
+    expiresAt: Date.now() + MANAGED_NOTE_CACHE_TTL_MS,
+  });
 }
 
 function hasTokenSource(): boolean {
@@ -156,9 +272,12 @@ function classifyError(message: string): SecretProviderClientErrorCode {
   return "provider_error";
 }
 
-function safeMessage(code: SecretProviderClientErrorCode): string {
+function safeMessage(code: SecretProviderClientErrorCode, operation?: string): string {
   switch (code) {
     case "access_denied":
+      if (operation && WRITE_OPERATIONS.has(operation)) {
+        return "Bitwarden Secrets Manager denied the write. The machine account needs write access to the project that holds this secret.";
+      }
       return "Bitwarden Secrets Manager denied the request. Check the machine account access token and its access to this secret.";
     case "throttled":
       return "Bitwarden Secrets Manager throttled the request. Wait and try again.";
@@ -188,7 +307,7 @@ export function readBitwardenSecretsManagerOutage(error: unknown): { message: st
 }
 
 function normalizeError(operation: string, error: unknown, token: string | null): never {
-  if (error instanceof SecretProviderClientError) throw error;
+  if (error instanceof SecretProviderClientError || error instanceof HttpError) throw error;
   const raw = error instanceof Error ? error.message : String(error);
   const rawMessage = redact(raw, token);
   const code = classifyError(rawMessage);
@@ -196,7 +315,7 @@ function normalizeError(operation: string, error: unknown, token: string | null)
     code,
     provider: "bitwarden_secrets_manager",
     operation,
-    message: safeMessage(code),
+    message: safeMessage(code, operation),
     rawMessage,
   });
 }
@@ -207,7 +326,7 @@ function asBitwardenMaterial(value: StoredSecretVersionMaterial): BitwardenMater
     typeof value === "object" &&
     value.scheme === BITWARDEN_SCHEME &&
     typeof value.secretId === "string" &&
-    value.source === "external_reference"
+    (value.source === "external_reference" || value.source === "managed")
   ) {
     return value as BitwardenMaterial;
   }
@@ -234,17 +353,16 @@ function createExternalReferenceMaterial(externalRef: string): PreparedSecretVer
   };
 }
 
-function unsupported(operation: string): never {
-  throw unprocessable(
-    `Bitwarden Secrets Manager secrets are linked, not managed by Paperclip: ${operation} is unsupported. Change the value in Bitwarden.`,
-  );
-}
+const WRITE_OPERATIONS = new Set(["createSecret", "createVersion", "updateExternalSecretValue", "deleteSecret"]);
 
 type SdkClient = {
   secrets(): {
     get(id: string): Promise<unknown>;
     getByIds(ids: string[]): Promise<unknown>;
     list(organizationId: string): Promise<unknown>;
+    create(organizationId: string, key: string, value: string, note: string, projectIds: string[]): Promise<unknown>;
+    update(organizationId: string, id: string, key: string, value: string, note: string, projectIds: string[]): Promise<unknown>;
+    delete(ids: string[]): Promise<unknown>;
   };
   projects(): { list(organizationId: string): Promise<unknown> };
   auth(): { loginAccessToken(token: string): Promise<void> };
@@ -258,6 +376,7 @@ interface CachedClient {
 const clientCache = new Map<string, CachedClient>();
 export function resetBitwardenClientCache() {
   clientCache.clear();
+  managedNoteCache.clear();
 }
 
 function bitwardenUrls(region: BitwardenRegion) {
@@ -359,8 +478,32 @@ function createSdkGateway(config: BitwardenSecretsManagerConfig, token: string):
       return {
         id: String(row.id ?? id),
         organizationId: typeof row.organizationId === "string" ? row.organizationId : null,
+        key: typeof row.key === "string" ? row.key : "",
+        note: typeof row.note === "string" ? row.note : "",
+        projectId: typeof row.projectId === "string" ? row.projectId : null,
         value: row.value,
       };
+    },
+    async createSecret(input) {
+      const row = unwrapOne(
+        await guarded((c) =>
+          c.secrets().create(input.organizationId, input.key, input.value, input.note, input.projectIds),
+        ),
+      );
+      if (typeof row.id !== "string") throw new Error("Bitwarden returned an unexpected response");
+      return { id: row.id };
+    },
+    async updateSecret(input) {
+      unwrapOne(
+        await guarded((c) =>
+          c.secrets().update(input.organizationId, input.id, input.key, input.value, input.note, input.projectIds),
+        ),
+      );
+    },
+    async deleteSecret(id) {
+      const rows = unwrapRows(await guarded((c) => c.secrets().delete([id])));
+      const failed = rows.find((row) => (row as { error?: unknown }).error);
+      if (failed) throw new Error(String((failed as { error?: unknown }).error));
     },
     async listSecretIdentifiers(organizationId) {
       const rows = unwrapRows(await guarded((c) => c.secrets().list(organizationId)));
@@ -376,7 +519,11 @@ function createSdkGateway(config: BitwardenSecretsManagerConfig, token: string):
       return rows.flatMap((row) => {
         const r = row as Record<string, unknown>;
         return typeof r.id === "string"
-          ? [{ id: r.id, projectId: typeof r.projectId === "string" ? r.projectId : null }]
+          ? [{
+              id: r.id,
+              projectId: typeof r.projectId === "string" ? r.projectId : null,
+              note: typeof r.note === "string" ? r.note : "",
+            }]
           : [];
       });
     },
@@ -388,6 +535,62 @@ function createSdkGateway(config: BitwardenSecretsManagerConfig, token: string):
       });
     },
   };
+}
+
+function requireProject(config: BitwardenSecretsManagerConfig): string {
+  if (!config.projectId) {
+    throw unprocessable(
+      "This Bitwarden vault is link-only. Set a Bitwarden project on the vault to let Paperclip create secrets there.",
+    );
+  }
+  return config.projectId;
+}
+
+function requireContext(context: SecretProviderWriteContext | undefined) {
+  if (!context) {
+    throw unprocessable("Bitwarden Secrets Manager provider requires secret context for managed values");
+  }
+  return context;
+}
+
+function preparedManaged(secretId: string, valueSha256: string): PreparedSecretVersion {
+  const id = secretId.toLowerCase();
+  return {
+    material: { scheme: BITWARDEN_SCHEME, secretId: id, source: "managed" },
+    valueSha256,
+    fingerprintSha256: valueSha256,
+    externalRef: id,
+    providerVersionRef: null,
+  };
+}
+
+function assertSameOrganization(
+  record: BitwardenSecretRecord,
+  config: BitwardenSecretsManagerConfig,
+  operation: string,
+) {
+  if (record.organizationId && record.organizationId.toLowerCase() !== config.organizationId.toLowerCase()) {
+    throw new SecretProviderClientError({
+      code: "access_denied",
+      provider: "bitwarden_secrets_manager",
+      operation,
+      message: safeMessage("access_denied"),
+      rawMessage: "Secret belongs to a different Bitwarden organization than the configured vault",
+    });
+  }
+}
+
+function assertManagedRecord(
+  record: BitwardenSecretRecord,
+  config: BitwardenSecretsManagerConfig,
+  context: Pick<SecretProviderWriteContext, "companyId" | "secretKey"> | undefined,
+) {
+  assertSameOrganization(record, config, "managedWrite");
+  if (!isManagedForScope(record.note, config, context)) {
+    throw unprocessable(
+      "Bitwarden managed secret is not marked as Paperclip-managed for this deployment/company scope",
+    );
+  }
 }
 
 export function createBitwardenSecretsManagerProvider(options?: {
@@ -518,21 +721,88 @@ export function createBitwardenSecretsManagerProvider(options?: {
         id: "bitwarden_secrets_manager" as const,
         label: "Bitwarden Secrets Manager",
         requiresExternalRef: true,
-        supportsManagedValues: false,
+        supportsManagedValues: true,
         supportsExternalReferences: true,
+        supportsExternalValueWrites: true,
         configured,
       };
     },
     validateConfig,
-    async createSecret() {
-      return unsupported("create");
+    async createSecret(input) {
+      const config = resolveConfig(input.providerConfig);
+      const projectId = requireProject(config);
+      const context = requireContext(input.context);
+      const key = buildManagedSecretKey(config, context);
+      const valueSha256 = sha256Hex(input.value);
+      return withGateway("createSecret", config, async (gateway) => {
+        const created = await gateway.createSecret({
+          organizationId: config.organizationId,
+          key,
+          value: input.value,
+          note: buildManagedNote(config, context),
+          projectIds: [projectId],
+        });
+        return preparedManaged(created.id, valueSha256);
+      });
     },
-    async createVersion() {
-      return unsupported("replace value");
+    async createVersion(input) {
+      const config = resolveConfig(input.providerConfig);
+      const context = requireContext(input.context);
+      const secretId = assertSecretUuid(input.externalRef ?? "");
+      const valueSha256 = sha256Hex(input.value);
+      return withGateway("createVersion", config, async (gateway) => {
+        const existing = await gateway.getSecretValue(secretId);
+        assertManagedRecord(existing, config, context);
+        await gateway.updateSecret({
+          organizationId: config.organizationId,
+          id: secretId,
+          key: existing.key,
+          value: input.value,
+          note: existing.note,
+          projectIds: existing.projectId ? [existing.projectId] : config.projectId ? [config.projectId] : [],
+        });
+        return preparedManaged(secretId, valueSha256);
+      });
     },
     async linkExternalSecret(input) {
-      resolveConfig(input.providerConfig);
-      return createExternalReferenceMaterial(input.externalRef);
+      const config = resolveConfig(input.providerConfig);
+      const prepared = createExternalReferenceMaterial(input.externalRef);
+      const secretId = prepared.externalRef ?? "";
+      const cached = managedNoteCache.get(secretId);
+      let managed: boolean;
+      if (cached && cached.expiresAt > Date.now()) {
+        managed = cached.managed;
+      } else {
+        const record = await withGateway("linkExternalSecret", config, (gateway) => gateway.getSecretValue(secretId));
+        rememberManagedFlag(secretId, record.note);
+        managed = isManagedForScope(record.note, config) || parseManagedNote(record.note) !== null;
+      }
+      if (managed) {
+        throw unprocessable("Paperclip-managed Bitwarden secrets cannot be imported as external references");
+      }
+      return prepared;
+    },
+    async updateExternalSecretValue(input) {
+      const config = resolveConfig(input.providerConfig);
+      const secretId = assertSecretUuid(input.externalRef);
+      const valueSha256 = sha256Hex(input.value);
+      return withGateway("updateExternalSecretValue", config, async (gateway) => {
+        const existing = await gateway.getSecretValue(secretId);
+        if (parseManagedNote(existing.note)) {
+          throw unprocessable("Paperclip-managed Bitwarden secrets cannot be written as external references");
+        }
+        assertSameOrganization(existing, config, "updateExternalSecretValue");
+        await gateway.updateSecret({
+          organizationId: config.organizationId,
+          id: secretId,
+          key: existing.key,
+          value: input.value,
+          note: existing.note,
+          projectIds: existing.projectId ? [existing.projectId] : [],
+        });
+        const prepared = createExternalReferenceMaterial(secretId);
+        return { ...prepared, valueSha256, fingerprintSha256: valueSha256 };
+      });
     },
     async listRemoteSecrets(input): Promise<RemoteSecretListResult> {
       const config = resolveConfig(input.providerConfig);
@@ -553,27 +823,32 @@ export function createBitwardenSecretsManagerProvider(options?: {
         const page = matching.slice(offset, offset + pageSize);
 
         let projectNames = new Map<string, string>();
-        let placements = new Map<string, string | null>();
+        let placements = new Map<string, { projectId: string | null; note: string }>();
         if (page.length > 0) {
           const [projects, found] = await Promise.all([
             gateway.listProjects(config.organizationId).catch(() => []),
             gateway.getSecretPlacements(page.map((entry) => entry.id)).catch(() => []),
           ]);
           projectNames = new Map(projects.map((project) => [project.id.toLowerCase(), project.name]));
-          placements = new Map(found.map((entry) => [entry.id.toLowerCase(), entry.projectId]));
+          placements = new Map(found.map((entry) => [entry.id.toLowerCase(), { projectId: entry.projectId, note: entry.note }]));
+          for (const entry of found) rememberManagedFlag(entry.id, entry.note);
         }
 
         const nextOffset = offset + page.length;
         return {
           nextToken: nextOffset < matching.length ? String(nextOffset) : null,
           secrets: page.map((entry) => {
-            const projectId = placements.get(entry.id.toLowerCase()) ?? null;
+            const placement = placements.get(entry.id.toLowerCase());
+            const projectId = placement?.projectId ?? null;
             const projectName = projectId ? projectNames.get(projectId.toLowerCase()) ?? null : null;
+            const managed =
+              parseManagedNote(placement?.note) !== null ||
+              entry.key.startsWith(`${MANAGED_KEY_PREFIX}/${config.deploymentId}/`);
             return {
               externalRef: entry.id,
               name: entry.key,
               providerVersionRef: null,
-              metadata: { projectName: projectName || null },
+              metadata: { projectName: projectName || null, paperclipManaged: managed },
             };
           }),
         };
@@ -600,7 +875,17 @@ export function createBitwardenSecretsManagerProvider(options?: {
         return resolved.value;
       });
     },
-    async deleteOrArchive() {
+    async deleteOrArchive(input) {
+      const material =
+        input.material && typeof input.material === "object" ? asBitwardenMaterial(input.material) : null;
+      if (material?.source !== "managed" || input.mode !== "delete") return;
+      const config = resolveConfig(input.providerConfig);
+      const secretId = assertSecretUuid(input.externalRef ?? material.secretId);
+      await withGateway("deleteSecret", config, async (gateway) => {
+        const existing = await gateway.getSecretValue(secretId);
+        assertManagedRecord(existing, config, input.context);
+        await gateway.deleteSecret(secretId);
+      });
     },
     healthCheck,
   };

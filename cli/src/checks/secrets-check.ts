@@ -224,10 +224,13 @@ function bitwardenSecretsManagerCheck(): CheckResult {
         `Set ${missing.join(", ")} in the Paperclip server runtime. Do not store the Bitwarden access token in Paperclip secrets.`,
     };
   }
+  const writes = process.env.PAPERCLIP_SECRETS_BITWARDEN_PROJECT_ID?.trim()
+    ? "Paperclip-managed writes enabled"
+    : "link-only (set PAPERCLIP_SECRETS_BITWARDEN_PROJECT_ID to let Paperclip create secrets)";
   return {
     name: "Secrets adapter",
     status: "pass",
-    message: "Bitwarden Secrets Manager provider configured from the server runtime environment",
+    message: `Bitwarden Secrets Manager provider configured from the server runtime environment; ${writes}`,
   };
 }
 

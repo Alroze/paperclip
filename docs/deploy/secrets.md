@@ -439,10 +439,10 @@ If import preview fails:
 
 ### Bitwarden Secrets Manager Vaults
 
-`bitwarden_secrets_manager` is a link-only store. Paperclip keeps a reference to
-an existing Bitwarden Secrets Manager secret (its UUID) and reads the value live
-at execution time; the value is never copied into Paperclip, and Paperclip never
-creates, changes, or deletes secrets in Bitwarden. Change values in Bitwarden.
+`bitwarden_secrets_manager` stores Paperclip secrets in Bitwarden Secrets Manager
+and can also link secrets that already exist there. Linked secrets keep only the
+Bitwarden secret UUID in Paperclip and are read live at execution time; values
+are never copied into Paperclip.
 
 Create a vault of this type under **Secrets > Vaults > Add vault** with:
 
@@ -450,6 +450,7 @@ Create a vault of this type under **Secrets > Vaults > Add vault** with:
 | ------- | -------- | ----- |
 | Organization ID | yes | UUID of the Bitwarden organization. Secrets from other organizations are refused at resolve time. |
 | Region | no | `US` (default) or `EU`. Selects `api.bitwarden.com`/`identity.bitwarden.com` or the `.eu` hosts. |
+| Project ID | no | UUID of the Bitwarden project that Paperclip-created secrets go into. Without it the vault is link-only and creating a Paperclip-managed secret in it is refused. |
 
 The machine-account **access token** is bootstrap credential material and is
 never stored in vault config or `company_secrets` (vault config rejects it). Give
@@ -461,6 +462,8 @@ it to the Paperclip server runtime instead:
 | `PAPERCLIP_SECRETS_BITWARDEN_ACCESS_TOKEN_FILE` | Path to a file containing the token (used when the variable above is unset). |
 | `PAPERCLIP_SECRETS_BITWARDEN_ORGANIZATION_ID` | Deployment-level organization ID, used when no provider vault is selected (for example `PAPERCLIP_SECRETS_PROVIDER=bitwarden_secrets_manager`). |
 | `PAPERCLIP_SECRETS_BITWARDEN_REGION` | Deployment-level region, `US` or `EU`. |
+| `PAPERCLIP_SECRETS_BITWARDEN_PROJECT_ID` | Deployment-level project for Paperclip-created secrets. |
+| `PAPERCLIP_SECRETS_BITWARDEN_DEPLOYMENT_ID` | Scope segment used in managed secret keys when no vault is selected (default `default`). |
 
 Grant the machine account read access to the projects whose secrets Paperclip
 should link. The server loads the native `@bitwarden/sdk-napi` module lazily the
@@ -475,9 +478,21 @@ UUIDs are typed. Listing never returns values: the SDK reports only ids and keys
 for the list, and to show project names Paperclip looks up placement for the
 visible page only and discards the response bodies server-side.
 
-Not supported (compared with AWS): Paperclip-managed values, in-Paperclip
-rotation, and writing back to a linked secret. Linked Bitwarden secrets have no
-version history in Bitwarden, so every read is the current value.
+**Writing.** The machine account needs read access to linked secrets and write
+access to the configured project. Writes it cannot perform fail with an
+"access denied, needs write access to the project" error.
+
+| Action | Paperclip-managed (created by Paperclip) | Linked (existing secret) |
+| ------ | ---------------------------------------- | ------------------------ |
+| Create | Creates `paperclip/<vault id>/<company id>/<secret key>` in the project, with an ownership note (`paperclip:managed-by=paperclip` plus deployment, company and secret key). | Link by UUID or import; nothing is written. |
+| Replace value | Updates the same Bitwarden secret in place, only if its note matches this deployment/company/key. | Updates the Bitwarden secret value, keeping its key, note and project. |
+| Archive | Leaves the Bitwarden secret in place (Bitwarden has no versions or soft delete). | Leaves it untouched. |
+| Delete | Deletes the Bitwarden secret, after re-checking the ownership note. | Never deletes the Bitwarden secret; only the Paperclip reference goes away. |
+
+Bitwarden has no version history, so replaced values cannot be rolled back from
+Paperclip, and archiving a linked secret does not restore its previous value
+(AWS does). Secrets carrying the Paperclip ownership note are shown in import
+lists but cannot be linked as external references.
 
 ### Backup And Restore
 
