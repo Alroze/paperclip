@@ -735,11 +735,30 @@ export function createBitwardenSecretsManagerProvider(options?: {
       const key = buildManagedSecretKey(config, context);
       const valueSha256 = sha256Hex(input.value);
       return withGateway("createSecret", config, async (gateway) => {
+        const note = buildManagedNote(config, context);
+        const sameKey = (await gateway.listSecretIdentifiers(config.organizationId)).filter(
+          (entry) => entry.key === key && entry.organizationId === config.organizationId,
+        );
+        if (sameKey.length > 0) {
+          const placements = await gateway.getSecretPlacements(sameKey.map((entry) => entry.id));
+          const existing = placements.find((entry) => isManagedForScope(entry.note, config, context));
+          if (existing) {
+            await gateway.updateSecret({
+              organizationId: config.organizationId,
+              id: existing.id,
+              key,
+              value: input.value,
+              note,
+              projectIds: [existing.projectId ?? projectId],
+            });
+            return preparedManaged(existing.id, valueSha256);
+          }
+        }
         const created = await gateway.createSecret({
           organizationId: config.organizationId,
           key,
           value: input.value,
-          note: buildManagedNote(config, context),
+          note,
           projectIds: [projectId],
         });
         return preparedManaged(created.id, valueSha256);
