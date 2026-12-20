@@ -9,6 +9,28 @@ type DiscoveryDependencies = OAuthTransport & Pick<ReturnType<typeof createOAuth
   assertRemoteEndpointAllowed: (config: Record<string, unknown>) => Promise<string>;
 };
 
+const ENDPOINT_PLACEHOLDER = /\{([a-zA-Z0-9_-]+)\}/g;
+const ENDPOINT_PLACEHOLDER_VALUE = /^[A-Za-z0-9._-]{1,128}$/;
+
+export function fillOAuthEndpointTemplate(
+  template: string | undefined,
+  settings: Record<string, unknown> | undefined,
+): string | null {
+  if (!template) return null;
+  if (!settings) return template;
+  let missing = false;
+  const filled = template.replace(ENDPOINT_PLACEHOLDER, (_match, key: string) => {
+    const value = settings[key];
+    if (typeof value !== "string" || !ENDPOINT_PLACEHOLDER_VALUE.test(value)) {
+      missing = true;
+      return "";
+    }
+    return encodeURIComponent(value);
+  });
+  if (missing) throw unprocessable("Missing or invalid connection settings for the OAuth endpoints");
+  return filled;
+}
+
 export function createOAuthDiscovery({ fetchRemoteHttpUrl, assertRemoteEndpointAllowed, assertOAuthEndpointUrl, safeOAuthEndpointUrl }: DiscoveryDependencies) {
   function smokeLabOAuthEndpoints(
     connection: OAuthConnectionSettings,
@@ -369,12 +391,13 @@ export function createOAuthDiscovery({ fetchRemoteHttpUrl, assertRemoteEndpointA
   async function oauthProviderEndpoints(
     app: AppDefinition,
     methodKey?: string | null,
+    settings?: Record<string, unknown>,
   ): Promise<OAuthProviderEndpoints> {
     const method = connectionMethodFor(app, methodKey);
     if (method.auth !== "oauth")
       throw unprocessable("This app does not support sign in");
-    let authorizationUrl = method.defaults?.authorizationEndpoint ?? null;
-    let tokenUrl = method.defaults?.tokenEndpoint ?? null;
+    let authorizationUrl = fillOAuthEndpointTemplate(method.defaults?.authorizationEndpoint, settings);
+    let tokenUrl = fillOAuthEndpointTemplate(method.defaults?.tokenEndpoint, settings);
     const metadataUrl = method.defaults?.metadataUrl ?? null;
     if ((!authorizationUrl || !tokenUrl) && metadataUrl) {
       const response = await fetchRemoteHttpUrl(metadataUrl);
@@ -475,7 +498,11 @@ export function createOAuthDiscovery({ fetchRemoteHttpUrl, assertRemoteEndpointA
       smokeLabEndpoints ??
       discovered ??
       (galleryEntry && galleryMethod?.auth === "oauth"
-        ? await oauthProviderEndpoints(galleryEntry, galleryMethod.key)
+        ? await oauthProviderEndpoints(
+            galleryEntry,
+            galleryMethod.key,
+            galleryMethod.transport === "plugin" ? asRecord(connection.config.settings) : undefined,
+          )
         : await discoverOAuthEndpoints(
             connection,
             challenge,
