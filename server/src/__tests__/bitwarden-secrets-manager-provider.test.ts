@@ -176,6 +176,49 @@ describe("bitwardenSecretsManagerProvider", () => {
     expect(JSON.stringify(prepared)).not.toContain(VALUE);
   });
 
+  it("reuses an existing Paperclip-managed secret with the same key instead of creating a duplicate", async () => {
+    const createSecret = vi.fn(async () => ({ id: "dddddddd-bbbb-4ccc-8ddd-eeeeeeeeeeee" }));
+    const updateSecret = vi.fn(async () => {});
+    const key = "paperclip/vault-1/company-1/openai-key";
+    const provider = createBitwardenSecretsManagerProvider({
+      gateway: gateway({
+        createSecret,
+        updateSecret,
+        listSecretIdentifiers: async () => [
+          { id: SECRET_ID, key, organizationId: ORG },
+          { id: "bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee", key, organizationId: ORG },
+        ],
+        getSecretPlacements: async () => [
+          { id: "bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee", projectId: PROJECT, note: "user note" },
+          { id: SECRET_ID, projectId: PROJECT, note: managedNote() },
+        ],
+      }),
+    });
+    const prepared = await provider.createSecret({ value: VALUE, context: ctx, providerConfig: writeVault() });
+    expect(createSecret).not.toHaveBeenCalled();
+    expect(updateSecret).toHaveBeenCalledWith({
+      organizationId: ORG, id: SECRET_ID, key, value: VALUE, note: managedNote(), projectIds: [PROJECT],
+    });
+    expect(prepared.externalRef).toBe(SECRET_ID);
+  });
+
+  it("creates a new secret when the same key belongs to someone else", async () => {
+    const createSecret = vi.fn(async () => ({ id: SECRET_ID }));
+    const updateSecret = vi.fn(async () => {});
+    const key = "paperclip/vault-1/company-1/openai-key";
+    const provider = createBitwardenSecretsManagerProvider({
+      gateway: gateway({
+        createSecret,
+        updateSecret,
+        listSecretIdentifiers: async () => [{ id: "bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee", key, organizationId: ORG }],
+        getSecretPlacements: async () => [{ id: "bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee", projectId: PROJECT, note: "" }],
+      }),
+    });
+    await provider.createSecret({ value: VALUE, context: ctx, providerConfig: writeVault() });
+    expect(createSecret).toHaveBeenCalledTimes(1);
+    expect(updateSecret).not.toHaveBeenCalled();
+  });
+
   it("updates a managed secret in place only when it is marked for this scope", async () => {
     const updateSecret = vi.fn(async () => {});
     const record = (note: string) => async (id: string) => ({
