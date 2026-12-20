@@ -489,5 +489,14 @@ export const remoteSecretImportSchema = z.object({
   secrets: z.array(remoteSecretImportSelectionSchema).min(1).max(100),
 });
 
+export const moveSecretsToVaultSchema = z.object({
+  secretIds: z.array(z.string().guid()).min(1).max(100),
+  targetProvider: z.enum(SECRET_PROVIDERS),
+  targetProviderConfigId: z.string().guid().optional().nullable(),
+  sourceCleanup: z.enum(["delete", "keep"]).optional(),
+});
+
+export type MoveSecretsToVault = z.infer<typeof moveSecretsToVaultSchema>;
+
 export type RemoteSecretImportSelection = z.infer<typeof remoteSecretImportSelectionSchema>;
 export type RemoteSecretImport = z.infer<typeof remoteSecretImportSchema>;

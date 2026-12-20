@@ -38,6 +38,8 @@ import type {
   AgentEnvConfig,
   CompanySecretBindingTarget,
   EnvBinding,
+  MoveSecretToVaultRowResult,
+  MoveSecretsToVaultResult,
   RemoteSecretImportCandidate,
   RemoteSecretImportConflict,
   RemoteSecretImportRowResult,
@@ -3244,6 +3246,232 @@ function createSecretService(db: Db | DbTransaction) {
     }
   }
 
+  async function moveSecretToVault(
+    secretId: string,
+    target: {
+      provider: SecretProvider;
+      providerConfigId: string | null;
+      sourceCleanup: "delete" | "keep";
+    },
+  ): Promise<MoveSecretToVaultRowResult> {
+    const secret = await getById(secretId);
+    const result = (
+      status: MoveSecretToVaultRowResult["status"],
+      reason: string | null,
+      warning: string | null = null,
+    ): MoveSecretToVaultRowResult => ({
+      secretId,
+      name: secret?.name ?? secretId,
+      status,
+      reason,
+      warning,
+    });
+    if (!secret || secret.status === "deleted") return result("failed", "Secret not found");
+    if (secret.scope !== "company") return result("skipped", "Only company secrets can be moved");
+    if (secret.status !== "active") return result("skipped", "Only active secrets can be moved");
+    if (secret.managedMode !== "paperclip_managed") {
+      return result("skipped", "Linked secrets point at a value stored elsewhere and cannot be moved");
+    }
+    const sourceProviderId = secret.provider as SecretProvider;
+    if (
+      sourceProviderId === target.provider &&
+      (secret.providerConfigId ?? null) === (target.providerConfigId ?? null)
+    ) {
+      return result("skipped", "The secret is already in this vault");
+    }
+    const pinned = await db
+      .select({ id: companySecretBindings.id })
+      .from(companySecretBindings)
+      .where(and(
+        eq(companySecretBindings.secretId, secret.id),
+        ne(companySecretBindings.versionSelector, "latest"),
+      ))
+      .limit(1);
+    if (pinned.length > 0) {
+      return result("skipped", "A binding pins this secret to a specific version, which a move cannot carry over");
+    }
+
+    const sourceProvider = getSecretProvider(sourceProviderId);
+    const targetProvider = getSecretProvider(target.provider);
+    if (targetProvider.descriptor().supportsManagedValues === false) {
+      return result("skipped", `${targetProvider.descriptor().label} cannot store Paperclip-managed secrets`);
+    }
+    const expectedLatestVersion = secret.latestVersion;
+    const nextVersion = expectedLatestVersion + 1;
+    const writeContext = {
+      companyId: secret.companyId,
+      secretKey: secret.key,
+      secretName: secret.name,
+      version: nextVersion,
+    };
+
+    let sourceConfig: SecretProviderVaultRuntimeConfig | null;
+    let targetConfig: SecretProviderVaultRuntimeConfig | null;
+    let currentVersion: Awaited<ReturnType<typeof getSecretVersion>>;
+    let prepared: PreparedSecretVersion;
+    try {
+      sourceConfig = await getSelectableRuntimeProviderConfig({
+        companyId: secret.companyId,
+        provider: sourceProviderId,
+        providerConfigId: secret.providerConfigId,
+      });
+      targetConfig = await getSelectableRuntimeProviderConfig({
+        companyId: secret.companyId,
+        provider: target.provider,
+        providerConfigId: target.providerConfigId,
+      });
+      currentVersion = await getSecretVersion(secret.id, expectedLatestVersion);
+      if (!currentVersion || currentVersion.status === "disabled" || currentVersion.status === "destroyed" || currentVersion.revokedAt) {
+        return result("skipped", "The current version is not active");
+      }
+      const value = await sourceProvider.resolveVersion({
+        material: currentVersion.material as Record<string, unknown>,
+        externalRef: secret.externalRef,
+        providerVersionRef: currentVersion.providerVersionRef,
+        providerConfig: sourceConfig,
+        context: {
+          companyId: secret.companyId,
+          secretId: secret.id,
+          secretKey: secret.key,
+          version: expectedLatestVersion,
+        },
+      });
+      prepared = await targetProvider.createSecret({
+        value,
+        externalRef: null,
+        providerConfig: targetConfig,
+        context: writeContext,
+      });
+    } catch (error) {
+      if (error instanceof HttpError && error.status < 500) return result("skipped", error.message);
+      logger.warn(
+        { err: error, companyId: secret.companyId, secretId: secret.id, operation: "secret.move.prepare" },
+        "secret move failed before any change",
+      );
+      return result("failed", isSecretProviderClientError(error) ? error.message : "Could not read or write the secret");
+    }
+
+    const oldExternalRef = secret.externalRef;
+    const oldMaterial = currentVersion.material as Record<string, unknown>;
+    try {
+      await db.transaction(async (tx) => {
+        await tx.insert(companySecretVersions).values({
+          secretId: secret.id,
+          version: nextVersion,
+          material: prepared.material,
+          valueSha256: prepared.valueSha256,
+          fingerprintSha256: prepared.fingerprintSha256 ?? prepared.valueSha256,
+          providerVersionRef: prepared.providerVersionRef ?? null,
+          status: "current",
+        });
+        const updated = await tx
+          .update(companySecrets)
+          .set({
+            provider: target.provider,
+            providerConfigId: target.providerConfigId,
+            externalRef: prepared.externalRef,
+            managedMode: "paperclip_managed",
+            latestVersion: nextVersion,
+            lastRotatedAt: new Date(),
+            updatedAt: new Date(),
+          })
+          .where(and(
+            eq(companySecrets.id, secret.id),
+            eq(companySecrets.latestVersion, expectedLatestVersion),
+          ))
+          .returning()
+          .then((rows) => rows[0] ?? null);
+        if (!updated) throw conflict(SECRET_VERSION_STALE_CONFLICT);
+        await tx
+          .update(companySecretVersions)
+          .set({
+            status: "destroyed",
+            material: { scheme: "moved_v1", fromProvider: sourceProviderId, fromExternalRef: oldExternalRef },
+          })
+          .where(and(
+            eq(companySecretVersions.secretId, secret.id),
+            ne(companySecretVersions.version, nextVersion),
+          ));
+      });
+    } catch (error) {
+      await cleanupPreparedProviderWrite({
+        provider: targetProvider,
+        prepared,
+        providerConfig: targetConfig,
+        context: writeContext,
+        mode: "delete",
+        operation: "secret.move.rollback",
+      });
+      if (error instanceof HttpError && error.status < 500) return result("failed", error.message);
+      logger.warn(
+        { err: error, companyId: secret.companyId, secretId: secret.id, operation: "secret.move.commit" },
+        "secret move database switch failed",
+      );
+      return result("failed", "The move could not be saved and was rolled back");
+    }
+
+    let warning: string | null = null;
+    if (sourceProviderId !== "local_encrypted" && target.sourceCleanup === "delete") {
+      try {
+        await sourceProvider.deleteOrArchive({
+          material: oldMaterial,
+          externalRef: oldExternalRef,
+          providerConfig: sourceConfig,
+          context: { ...writeContext, version: expectedLatestVersion },
+          mode: "delete",
+        });
+      } catch (error) {
+        warning = "The secret moved, but its copy in the old vault could not be deleted";
+        logger.warn(
+          { err: error, companyId: secret.companyId, secretId: secret.id, operation: "secret.move.source_cleanup" },
+          "secret move source cleanup failed",
+        );
+      }
+    } else if (sourceProviderId !== "local_encrypted") {
+      warning = "A copy of the secret was left in the old vault";
+    }
+    return result("moved", null, warning);
+  }
+
+  async function moveSecretsToVault(
+    companyId: string,
+    input: {
+      secretIds: string[];
+      targetProvider: SecretProvider;
+      targetProviderConfigId?: string | null;
+      sourceCleanup?: "delete" | "keep";
+    },
+  ): Promise<MoveSecretsToVaultResult> {
+    const targetProviderConfigId = input.targetProviderConfigId ?? null;
+    await assertProviderConfigForSecret(companyId, input.targetProvider, targetProviderConfigId);
+    const results: MoveSecretToVaultRowResult[] = [];
+    for (const secretId of [...new Set(input.secretIds)]) {
+      const existing = await getById(secretId);
+      if (existing && existing.companyId !== companyId) {
+        results.push({ secretId, name: secretId, status: "failed", reason: "Secret not found", warning: null });
+        continue;
+      }
+      const run = () =>
+        moveSecretToVault(secretId, {
+          provider: input.targetProvider,
+          providerConfigId: targetProviderConfigId,
+          sourceCleanup: input.sourceCleanup ?? "keep",
+        });
+      try {
+        results.push(await withAccountHomeSecretMutationLock(undefined, companyId, run));
+      } catch (error) {
+        logger.warn({ err: error, companyId, secretId, operation: "secret.move" }, "secret move failed");
+        results.push({ secretId, name: existing?.name ?? secretId, status: "failed", reason: "The move failed", warning: null });
+      }
+    }
+    return {
+      movedCount: results.filter((row) => row.status === "moved").length,
+      skippedCount: results.filter((row) => row.status === "skipped").length,
+      failedCount: results.filter((row) => row.status === "failed").length,
+      results,
+    };
+  }
+
   // The body of `update:` below, unchanged. Extracted to a named function so
   // `update:` can wrap it in `withAccountHomeSecretMutationLock`, keyed by the
   // company the pre-check read, without duplicating this whole patch
@@ -5801,6 +6029,7 @@ function createSecretService(db: Db | DbTransaction) {
       };
     },
 
+    moveSecretsToVault,
     getById,
     getByName,
     getByKey,
