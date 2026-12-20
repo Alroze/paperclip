@@ -849,7 +849,7 @@ export interface PaperclipPluginManifestV1 {
   localFolders?: PluginLocalFolderDeclaration[];
   /** External object reference providers this plugin contributes. */
   objectReferences?: PluginObjectReferenceProviderDeclaration[];
-  /** Git hosting providers this plugin serves. Requires `git.credentials.provide` capability. */
+  /** Git hosting providers this plugin serves. Requires `git.credentials.provide` or `git.pull-requests.resolve`. */
   gitProviders?: PluginGitProviderDeclaration[];
   /**
    * Legacy top-level launcher declarations.

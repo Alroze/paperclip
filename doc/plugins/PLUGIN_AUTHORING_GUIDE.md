@@ -241,6 +241,34 @@ through the process environment only, never argv, URLs, or disk, never logs them
 and does not persist them. Control characters, oversized values, `secret://`
 references, or an already-expired `expiresAt` cause the result to be ignored.
 
+### Pull request tracking for git providers
+
+Declare `git.pull-requests.resolve` alongside `gitProviders` and implement two
+worker hooks so delivery and merge tracking work for the provider's hosts:
+
+- `onResolvePullRequest({ companyId, providerKey, host, url })` returns the
+  current record for one pull request URL (`state` of `open`, `draft`,
+  `merged`, or `closed`, plus `headSha`, `headRef`, `baseRef`, `mergeCommitSha`,
+  and diff counts when known), or `null` when it does not exist.
+- `onFindPullRequests({ companyId, providerKey, host, repoUrl, headSha, baseRef })`
+  returns the pull requests whose head is that commit. Set `complete: false`
+  when the answer may omit pull requests, so Paperclip reports delivery as
+  unknown instead of undelivered.
+
+Paperclip uses them to:
+
+- prove that an execution workspace branch was delivered (a merged pull request
+  whose head is the workspace head and whose base is the destination branch,
+  with a merge commit) before cleaning it up;
+- refresh `pull_request` work products whose URL is on a provider host;
+- require registered pull request deliverables on provider hosts to be merged
+  before a native run can complete a task.
+
+A work product's `provider` can be the plugin's `providerKey`. Any URL on a
+provider host that is registered as a `pull_request` work product, or cited as a
+`pull_request` artifact, is treated as a pull request identity and passed to
+`onResolvePullRequest` unchanged.
+
 ## Scaffold a plugin
 
 Use the CLI scaffold command:

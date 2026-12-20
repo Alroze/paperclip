@@ -1235,10 +1235,13 @@ export const pluginManifestV1Schema = z.object({
     }
   }
 
-  if (manifest.gitProviders && manifest.gitProviders.length > 0 && !manifest.capabilities.includes("git.credentials.provide")) {
+  if (
+    manifest.gitProviders && manifest.gitProviders.length > 0 &&
+    !manifest.capabilities.includes("git.credentials.provide") && !manifest.capabilities.includes("git.pull-requests.resolve")
+  ) {
     ctx.addIssue({
       code: z.ZodIssueCode.custom,
-      message: "Capability 'git.credentials.provide' is required when gitProviders are declared",
+      message: "Capability 'git.credentials.provide' or 'git.pull-requests.resolve' is required when gitProviders are declared",
       path: ["capabilities"],
     });
   }

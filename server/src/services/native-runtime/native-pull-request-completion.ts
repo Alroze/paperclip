@@ -1,7 +1,16 @@
 import { and, eq, inArray, ne } from "drizzle-orm";
 import { agents, heartbeatRuns, issues, issueWorkProducts, nativeRunFinalizations, nativeRunResults, projects, type Db } from "@paperclipai/db";
 import { isConversation } from "../agent-conversations.js";
-import { createPullRequestMergeStateResolver, extractGitHubPullRequestReferences } from "../github-pull-request-merge.js";
+import {
+  createPullRequestMergeStateResolver,
+  extractGitHubPullRequestReferences,
+  type GitHubPullRequestReference,
+} from "../github-pull-request-merge.js";
+import {
+  createPluginPullRequestResolver,
+  extractPluginPullRequestReferences,
+  type PluginPullRequestReference,
+} from "../plugin-git-pull-requests.js";
 import { GIT_CREDENTIAL_TOKEN_ENV_KEY, resolveGitHubApiCredential, type GitHubApiCredential } from "../git-credentials.js";
 import { resolveGitHubCompletionCredentials } from "../github-operation-credentials.js";
 import { isLowTrustQuarantined } from "../source-trust.js";
@@ -11,6 +20,8 @@ import { getNativeReviewAssignment, readNativeReviewAssignmentContext } from "./
 import { LOW_TRUST_PR_BRANCH_PREFIX } from "./propose-pull-request-safety.js";
 
 export class NativePullRequestCompletionError extends Error {}
+
+export type NativePullRequestCompletionReference = GitHubPullRequestReference | PluginPullRequestReference;
 
 type Binding = { companyId: string; issueId: string; runId: string; lockSources?: boolean };
 
@@ -77,7 +88,7 @@ function isLowTrustProposedDraftPullRequestProduct(
   );
 }
 
-export async function nativePullRequestCompletionReferences(db: Db, binding: Binding, result: unknown) {
+export async function nativePullRequestCompletionReferences(db: Db, binding: Binding, result: unknown): Promise<NativePullRequestCompletionReference[]> {
   const sourceQuery = db.select({
     issue: issues,
     context: heartbeatRuns.contextSnapshot,
@@ -170,6 +181,11 @@ export async function nativePullRequestCompletionReferences(db: Db, binding: Bin
     isLowTrustRun = trust.kind === "low_trust_review";
   }
 
+  const pluginClaims = await createPluginPullRequestResolver(db).claimsFor(binding.companyId);
+  const extractReferences = (values: readonly unknown[]): NativePullRequestCompletionReference[] => [
+    ...extractGitHubPullRequestReferences(values),
+    ...extractPluginPullRequestReferences(pluginClaims, values),
+  ];
   const lowTrustProposedPrKeys = new Set<string>();
   const sourcesById = new Map(products.map(product => {
     const metadata = record(product.metadata);
@@ -186,7 +202,8 @@ export async function nativePullRequestCompletionReferences(db: Db, binding: Bin
     return [product.id, { values, isLowTrustProposal }] as const;
   }));
   const artifacts = record(result).artifacts;
-  const references = extractGitHubPullRequestReferences([
+  const pullRequestValues: unknown[] = [];
+  const githubReferences = extractGitHubPullRequestReferences([
     ...(Array.isArray(artifacts) ? artifacts.flatMap(value => {
       const artifact = record(value);
       const ref = typeof value === "string" ? value : artifact.ref;
@@ -197,12 +214,13 @@ export async function nativePullRequestCompletionReferences(db: Db, binding: Bin
           if (!entry) throw new NativePullRequestCompletionError(
             "A declared PR artifact work product is unavailable. Cite a registered PR on this task or its canonical GitHub URL.",
           );
-          const identities = extractGitHubPullRequestReferences(entry.values);
+          const identities = extractReferences(entry.values);
           if (identities.length > 1) throw new NativePullRequestCompletionError(
             "A declared PR artifact work product has conflicting GitHub identities. Correct the registered URL and metadata so they identify the same PR.",
           );
           if (identities.length === 1) return [];
-        } else if (extractGitHubPullRequestReferences([ref]).length === 1) {
+        } else if (extractReferences([ref]).length === 1) {
+          pullRequestValues.push(ref);
           return [ref];
         }
         throw new NativePullRequestCompletionError("A declared PR artifact has no verifiable GitHub identity. Cite its canonical GitHub URL or a registered PR on this task with a single GitHub identity.");
@@ -212,17 +230,24 @@ export async function nativePullRequestCompletionReferences(db: Db, binding: Bin
       return [ref];
     }) : []),
     ...Array.from(sourcesById.values()).flatMap(({ values, isLowTrustProposal }) => {
-      if (extractGitHubPullRequestReferences(values).length === 0) throw new NativePullRequestCompletionError(
+      if (extractReferences(values).length === 0) throw new NativePullRequestCompletionError(
         "A task pull request deliverable has no verifiable GitHub identity. Register its canonical PR URL before completing the task.",
       );
-      return isLowTrustProposal ? [] : values;
+      if (isLowTrustProposal) return [];
+      pullRequestValues.push(...values);
+      return values;
     }),
-  ]).filter(reference => !lowTrustProposedPrKeys.has(nativePullRequestCompletionKey(reference)));
+  ]);
+  const references: NativePullRequestCompletionReference[] = [
+    ...githubReferences,
+    ...extractPluginPullRequestReferences(pluginClaims, pullRequestValues),
+  ].filter(reference => !lowTrustProposedPrKeys.has(nativePullRequestCompletionKey(reference)));
   if (references.length > 20) throw new NativePullRequestCompletionError("Too many pull request deliverables to verify. Keep the task active and verify a bounded delivery scope.");
   return references;
 }
 
-export function nativePullRequestCompletionKey(reference: { owner: string; repo: string; number: number }) {
+export function nativePullRequestCompletionKey(reference: NativePullRequestCompletionReference) {
+  if ("key" in reference) return `${reference.providerKey}:${reference.key}`;
   return `${reference.owner.toLowerCase()}/${reference.repo.toLowerCase()}#${reference.number}`;
 }
 
@@ -255,9 +280,13 @@ export async function verifyNativePullRequestCompletion(db: Db, binding: Binding
   const resolve = createPullRequestMergeStateResolver(db, {
     credentialProvider: () => credential ??= resolveCompletionCredential(db, binding),
   });
+  const pluginResolver = createPluginPullRequestResolver(db);
   const signal = AbortSignal.timeout(10_000);
   const states = await Promise.all(references.map(async reference => {
-    try { return await resolve(binding.companyId, reference, signal); } catch { return "unknown"; }
+    try {
+      if ("key" in reference) return (await pluginResolver.resolveDetails(binding.companyId, reference)).state;
+      return await resolve(binding.companyId, reference, signal);
+    } catch { return "unknown"; }
   }));
   const pending = references.filter((_, index) => states[index] !== "merged");
   if (pending.length) throw new NativePullRequestCompletionError(

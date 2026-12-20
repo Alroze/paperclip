@@ -639,6 +639,42 @@ export interface PluginGitCredentialResult {
   expiresAt?: string | null;
 }
 
+export type PluginPullRequestState = "open" | "draft" | "merged" | "closed";
+
+export interface PluginPullRequestRecord {
+  url: string;
+  number?: number | null;
+  state: PluginPullRequestState;
+  headRef?: string | null;
+  headSha?: string | null;
+  baseRef?: string | null;
+  mergeCommitSha?: string | null;
+  additions?: number | null;
+  deletions?: number | null;
+  changedFiles?: number | null;
+}
+
+export interface ResolvePullRequestParams {
+  companyId: string;
+  providerKey: string;
+  host: string;
+  url: string;
+}
+
+export interface FindPullRequestsParams {
+  companyId: string;
+  providerKey: string;
+  host: string;
+  repoUrl: string;
+  headSha: string;
+  baseRef: string | null;
+}
+
+export interface FindPullRequestsResult {
+  pullRequests: PluginPullRequestRecord[];
+  complete: boolean;
+}
+
 export interface DetectExternalObjectsParams {
   companyId: string;
   urls: PluginExternalObjectUrlCandidate[];
@@ -1727,6 +1763,8 @@ export interface HostToWorkerMethods {
   executeTool: [params: ExecuteToolParams, result: ToolResult];
   listConnectorTools: [params: ListConnectorToolsParams, result: ListConnectorToolsResult];
   resolveGitCredential: [params: PluginGitCredentialRequest, result: PluginGitCredentialResult | null];
+  resolvePullRequest: [params: ResolvePullRequestParams, result: PluginPullRequestRecord | null];
+  findPullRequests: [params: FindPullRequestsParams, result: FindPullRequestsResult];
   detectExternalObjects: [
     params: DetectExternalObjectsParams,
     result: DetectExternalObjectsResult,
@@ -1953,6 +1991,8 @@ const optionalWorkerMethods = [
   "executeTool",
   "listConnectorTools",
   "resolveGitCredential",
+  "resolvePullRequest",
+  "findPullRequests",
   "detectExternalObjects",
   "routeAiConnection",
   "getAiProviderCatalog",
