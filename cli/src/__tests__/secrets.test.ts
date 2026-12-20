@@ -267,6 +267,27 @@ describe("secrets CLI helpers", () => {
     expect(result.message).toContain("AWS_PROFILE/shared config");
   });
 
+  it("reports missing Bitwarden bootstrap config and passes when present", () => {
+    delete process.env.PAPERCLIP_SECRETS_BITWARDEN_ORGANIZATION_ID;
+    delete process.env.PAPERCLIP_SECRETS_BITWARDEN_ACCESS_TOKEN;
+    delete process.env.PAPERCLIP_SECRETS_BITWARDEN_ACCESS_TOKEN_FILE;
+    try {
+      const failing = secretsCheck(configWithSecretsProvider("bitwarden_secrets_manager"));
+      expect(failing.status).toBe("fail");
+      expect(failing.message).toContain("PAPERCLIP_SECRETS_BITWARDEN_ORGANIZATION_ID");
+      expect(failing.repairHint).toContain("Do not store the Bitwarden access token");
+
+      process.env.PAPERCLIP_SECRETS_BITWARDEN_ORGANIZATION_ID = "11111111-2222-4333-8444-555555555555";
+      process.env.PAPERCLIP_SECRETS_BITWARDEN_ACCESS_TOKEN = "0.token.value:key";
+      const passing = secretsCheck(configWithSecretsProvider("bitwarden_secrets_manager"));
+      expect(passing.status).toBe("pass");
+      expect(passing.message).not.toContain("0.token.value");
+    } finally {
+      delete process.env.PAPERCLIP_SECRETS_BITWARDEN_ORGANIZATION_ID;
+      delete process.env.PAPERCLIP_SECRETS_BITWARDEN_ACCESS_TOKEN;
+    }
+  });
+
   describe("local encrypted key file permissions", () => {
     let tempDir: string;
     let keyFilePath: string;
