@@ -102,7 +102,7 @@ import { RadioCardGroup } from "@/components/ui/radio-card";
 import { toolsApi } from "@/api/tools";
 import { agentsApi } from "@/api/agents";
 import { appCopyFor, credentialFieldLabel } from "@/lib/app-gallery-copy";
-import { JsonSchemaForm, validateJsonSchemaForm, type JsonSchemaNode } from "@/components/JsonSchemaForm";
+import { JsonSchemaForm, getDefaultValues, validateJsonSchemaForm, type JsonSchemaNode } from "@/components/JsonSchemaForm";
 import { partitionCredentialAgents } from "./credential-access-badges";
 import { AgentIdentityChipContent, agentIdentityChipClass } from "@/components/agents/AgentIdentityChip";
 import { AgentMultiSelect, AgentSelect, type AgentMultiSelectOption } from "@/components/AgentMultiSelect";
@@ -4186,6 +4186,13 @@ function KeyStep({
   const configFields = allConfigFields.filter((field) => !field.hidden);
   const standardConfigFields = configFields.filter((field) => field.advanced !== true);
   const advancedConfigFields = configFields.filter((field) => field.advanced === true);
+  const [pluginSettingsTouched, setPluginSettingsTouched] = useState(false);
+  const settingsDefaultsKey = method?.settingsSchema && Object.keys(pluginSettings).length === 0 ? method.key : "";
+  useEffect(() => {
+    if (!settingsDefaultsKey || !method?.settingsSchema || !onPluginSettingsChange) return;
+    const defaults = getDefaultValues(method.settingsSchema as JsonSchemaNode);
+    if (Object.keys(defaults).length > 0) onPluginSettingsChange(defaults);
+  }, [settingsDefaultsKey]);
   const pluginSettingsErrors = method?.settingsSchema
     ? validateJsonSchemaForm(method.settingsSchema as JsonSchemaNode, pluginSettings)
     : {};
@@ -4240,6 +4247,7 @@ function KeyStep({
   );
   const usingCustomOAuth = method?.key === customerOAuthMethod?.key;
   const customOAuthFieldsId = useId();
+  const methodSelectionInline = capabilityGroups.length <= 1 && capabilityMethods.length > 1 && !managedOAuthMethod;
   const authenticationSelection = managedOAuthMethod && customerOAuthMethod && capabilityMethods.length === 2 ? (
     <Button
       type="button"
@@ -4269,6 +4277,7 @@ function KeyStep({
         options={capabilityMethods.map((candidate) => ({
           value: candidate.key,
           title: candidate.label ?? (candidate.auth === "oauth" ? `Sign in with ${entry.name}` : "Use an API key"),
+          description: candidate.whenToUse,
         }))}
       />
       {!method && <p className="mt-2 text-xs text-muted-foreground">Choose a connection method to continue.</p>}
@@ -4276,14 +4285,14 @@ function KeyStep({
   ) : null;
   const hasAdvancedSettings = advancedConfigFields.length > 0
     || optionalCustomerOAuthClient
-    || hasAlternateMethods;
+    || (hasAlternateMethods && !methodSelectionInline);
   // Keep the disclosure open when what is inside it is load-bearing right now:
   // a non-default method in use, or a selection the connector still needs.
   const forceAdvancedOpen = usingCustomOAuth || !hasMethodSelection;
   const advancedSettings = hasAdvancedSettings ? (
     <div className="space-y-6">
       {capabilitySelection}
-      {authenticationSelection}
+      {methodSelectionInline ? null : authenticationSelection}
       {advancedConfigFields.map((field) => (
         <MethodConfigField
           key={field.key}
@@ -4496,12 +4505,17 @@ function KeyStep({
           </div>
         ) : null}
 
+        {methodSelectionInline ? authenticationSelection : null}
+
         {method?.settingsSchema && onPluginSettingsChange ? (
           <JsonSchemaForm
             schema={method.settingsSchema as JsonSchemaNode}
             values={pluginSettings}
-            onChange={onPluginSettingsChange}
-            errors={pluginSettingsErrors}
+            onChange={(next) => {
+              setPluginSettingsTouched(true);
+              onPluginSettingsChange(next);
+            }}
+            errors={pluginSettingsTouched ? pluginSettingsErrors : {}}
             disabled={submitting}
           />
         ) : null}
