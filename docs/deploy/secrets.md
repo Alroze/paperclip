@@ -437,6 +437,48 @@ If import preview fails:
   decrypt scope for the selected external secret. Being visible in inventory is
   not proof that the runtime role can read the value.
 
+### Bitwarden Secrets Manager Vaults
+
+`bitwarden_secrets_manager` is a link-only store. Paperclip keeps a reference to
+an existing Bitwarden Secrets Manager secret (its UUID) and reads the value live
+at execution time; the value is never copied into Paperclip, and Paperclip never
+creates, changes, or deletes secrets in Bitwarden. Change values in Bitwarden.
+
+Create a vault of this type under **Secrets > Vaults > Add vault** with:
+
+| Setting | Required | Notes |
+| ------- | -------- | ----- |
+| Organization ID | yes | UUID of the Bitwarden organization. Secrets from other organizations are refused at resolve time. |
+| Region | no | `US` (default) or `EU`. Selects `api.bitwarden.com`/`identity.bitwarden.com` or the `.eu` hosts. |
+
+The machine-account **access token** is bootstrap credential material and is
+never stored in vault config or `company_secrets` (vault config rejects it). Give
+it to the Paperclip server runtime instead:
+
+| Env var | Purpose |
+| ------- | ------- |
+| `PAPERCLIP_SECRETS_BITWARDEN_ACCESS_TOKEN` | Machine-account access token. |
+| `PAPERCLIP_SECRETS_BITWARDEN_ACCESS_TOKEN_FILE` | Path to a file containing the token (used when the variable above is unset). |
+| `PAPERCLIP_SECRETS_BITWARDEN_ORGANIZATION_ID` | Deployment-level organization ID, used when no provider vault is selected (for example `PAPERCLIP_SECRETS_PROVIDER=bitwarden_secrets_manager`). |
+| `PAPERCLIP_SECRETS_BITWARDEN_REGION` | Deployment-level region, `US` or `EU`. |
+
+Grant the machine account read access to the projects whose secrets Paperclip
+should link. The server loads the native `@bitwarden/sdk-napi` module lazily the
+first time a Bitwarden vault is used, so instances that do not use Bitwarden
+never load it. If the module or its platform package is missing, the vault's
+health check reports that clearly instead of failing at startup.
+
+**Importing existing secrets.** Use **Import secrets from it** on the vault, the
+same flow as AWS. Paperclip lists the organization's secrets by key name with
+their project name (search filters by key) and you tick the ones to link; no
+UUIDs are typed. Listing never returns values: the SDK reports only ids and keys
+for the list, and to show project names Paperclip looks up placement for the
+visible page only and discards the response bodies server-side.
+
+Not supported (compared with AWS): Paperclip-managed values, in-Paperclip
+rotation, and writing back to a linked secret. Linked Bitwarden secrets have no
+version history in Bitwarden, so every read is the current value.
+
 ### Backup And Restore
 
 Each provider family has a different backup story:
