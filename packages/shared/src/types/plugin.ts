@@ -1045,6 +1045,12 @@ export interface PluginJobRecord {
   jobKey: string;
   /** Cron expression for the schedule. */
   schedule: string;
+  /** Operator-set cron expression overriding the manifest schedule, if any. */
+  scheduleOverride?: string | null;
+  /** True when an operator paused the job. */
+  pausedByOperator?: boolean;
+  /** Schedule declared by the plugin manifest. */
+  defaultSchedule?: string | null;
   /** Current job status. */
   status: "active" | "paused" | "failed";
   /** Last time the job was executed. */
