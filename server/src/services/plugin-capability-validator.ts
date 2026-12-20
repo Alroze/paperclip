@@ -225,6 +225,7 @@ const FEATURE_CAPABILITIES: Record<string, PluginCapability> = {
   projects: "projects.managed",
   routines: "routines.managed",
   objectReferences: "external.objects.detect",
+  gitProviders: "git.credentials.provide",
 };
 
 // ---------------------------------------------------------------------------

@@ -58,6 +58,7 @@ import type { DistributionPlugin } from "./distribution-plugin-catalog.js";
 import { resolveBundledCatalogRoot } from "./bundled-plugins.js";
 import { managedPluginWorkerEnvGrant } from "./managed-plugin-worker-env.js";
 import { createWorkScheduler } from "./work-scheduler.js";
+import { assertGitHostsAvailable } from "./plugin-git-providers.js";
 
 const execFileAsync = promisify(execFile);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -1281,6 +1282,18 @@ export function pluginLoader(
     }
   }
 
+  async function assertGitHostsAvailableForManifest(manifest: PaperclipPluginManifestV1): Promise<void> {
+    if (!manifest.gitProviders?.length) return;
+    const installedPlugins = await registry.listInstalled();
+    assertGitHostsAvailable(
+      manifest,
+      installedPlugins.map((plugin) => ({
+        pluginKey: plugin.pluginKey,
+        manifestJson: plugin.manifestJson as PaperclipPluginManifestV1 | null,
+      })),
+    );
+  }
+
   // -------------------------------------------------------------------------
   // Internal helpers
   // -------------------------------------------------------------------------
@@ -1414,6 +1427,7 @@ export function pluginLoader(
     }
 
     await assertPageRoutePathsAvailable(manifest);
+    await assertGitHostsAvailableForManifest(manifest);
 
     // Step 6: Reject plugins that require a newer host than the running server
     const minimumHostVersion = getMinimumHostVersion(manifest);

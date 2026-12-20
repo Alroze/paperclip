@@ -204,6 +204,43 @@ candidates and return provider-stable identities. Implement
 Paperclip owns inline markdown rendering; plugins must not return React, HTML,
 or `dangerouslySetInnerHTML` content for inline references.
 
+## Git hosting providers
+
+A plugin can serve git hosts other than GitHub. Declare `gitProviders` in the
+manifest together with the `git.credentials.provide` capability.
+
+```ts
+gitProviders: [
+  {
+    providerKey: "example-git",
+    displayName: "Example Git",
+    hosts: ["git.example.com", "*.example-hosting.com"],
+  },
+],
+```
+
+Each host is an exact hostname or a `*.domain` suffix pattern with at least two
+labels, and is served over HTTPS only (no ports, no URL credentials). `github.com`
+and its subdomains are reserved for the built-in GitHub integration, and the
+provider key `github` is reserved. Two plugins cannot claim overlapping hosts or
+the same provider key; the install or upgrade is rejected.
+
+Implement `onResolveGitCredential()` in the worker. Paperclip calls it each time
+a run (or host-side workspace preparation) needs to clone, fetch, or push to a
+matching host. The request carries the company, provider key, host, remote URL,
+`read` or `write` operation, and the project, issue, agent, and run when known.
+Return `null` for no credential, or one of:
+
+- `{ token, username?, expiresAt? }` for HTTP basic authentication through a
+  host-scoped git credential helper.
+- `{ authorizationHeader, expiresAt? }` for an `Authorization` header value such
+  as `Bearer ...`.
+
+Return short-lived values scoped to the request. Paperclip passes them to git
+through the process environment only, never argv, URLs, or disk, never logs them,
+and does not persist them. Control characters, oversized values, `secret://`
+references, or an already-expired `expiresAt` cause the result to be ignored.
+
 ## Scaffold a plugin
 
 Use the CLI scaffold command:

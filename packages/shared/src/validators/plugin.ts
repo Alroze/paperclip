@@ -35,6 +35,13 @@ import { PLUGIN_APP_SLUG_MAX_LENGTH, pluginAppSlug } from "../plugin-apps.js";
 import { jsonSchemaSchema } from "./json-schema.js";
 import { externalObjectProviderKeySchema, externalObjectTypeSchema } from "./external-object.js";
 import { aiProviderPluginDescriptorSchema } from "../ai-provider-plugin.js";
+import {
+  RESERVED_GIT_PROVIDER_KEYS,
+  gitHostPatternClaimsBuiltInHost,
+  gitHostPatternsOverlap,
+  parseGitHostPattern,
+  type GitHostPattern,
+} from "../git-provider-hosts.js";
 
 // ---------------------------------------------------------------------------
 // JSON Schema placeholder – a permissive validator for JSON Schema objects
@@ -765,6 +772,48 @@ export const pluginObjectReferenceRefreshPolicySchema = z.object({
   }
 });
 
+export const pluginGitProviderDeclarationSchema = z.object({
+  providerKey: z.string().trim().min(2).max(40).regex(/^[a-z][a-z0-9-]*$/),
+  displayName: z.string().trim().min(1).max(100),
+  hosts: z.array(z.string().trim().min(1).max(253)).min(1).max(32),
+}).superRefine((value, ctx) => {
+  if ((RESERVED_GIT_PROVIDER_KEYS as readonly string[]).includes(value.providerKey)) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: `Git provider key "${value.providerKey}" is reserved`,
+      path: ["providerKey"],
+    });
+  }
+  const patterns: GitHostPattern[] = [];
+  for (const [index, host] of value.hosts.entries()) {
+    const pattern = parseGitHostPattern(host);
+    if (!pattern) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: `Git host "${host}" must be a hostname or a "*.domain" suffix pattern with at least two labels`,
+        path: ["hosts", index],
+      });
+      continue;
+    }
+    if (gitHostPatternClaimsBuiltInHost(pattern)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: `Git host "${host}" overlaps a host served by the built-in GitHub integration`,
+        path: ["hosts", index],
+      });
+      continue;
+    }
+    if (patterns.some((existing) => gitHostPatternsOverlap(existing, pattern))) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: `Git host "${host}" overlaps another host declared by this provider`,
+        path: ["hosts", index],
+      });
+    }
+    patterns.push(pattern);
+  }
+});
+
 export const pluginObjectReferenceProviderDeclarationSchema = z.object({
   providerKey: externalObjectProviderKeySchema,
   displayName: z.string().min(1).max(100),
@@ -900,6 +949,7 @@ export const pluginManifestV1Schema = z.object({
   skills: z.array(pluginManagedSkillDeclarationSchema).optional(),
   localFolders: z.array(pluginLocalFolderDeclarationSchema).optional(),
   objectReferences: z.array(pluginObjectReferenceProviderDeclarationSchema).optional(),
+  gitProviders: z.array(pluginGitProviderDeclarationSchema).max(8).optional(),
   launchers: z.array(pluginLauncherDeclarationSchema).optional(),
   ui: z.object({
     slots: z.array(pluginUiSlotDeclarationSchema).min(1).optional(),
@@ -1185,6 +1235,14 @@ export const pluginManifestV1Schema = z.object({
     }
   }
 
+  if (manifest.gitProviders && manifest.gitProviders.length > 0 && !manifest.capabilities.includes("git.credentials.provide")) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: "Capability 'git.credentials.provide' is required when gitProviders are declared",
+      path: ["capabilities"],
+    });
+  }
+
   if (manifest.database) {
     const requiredCapabilities = [
       "database.namespace.migrate",
@@ -1365,6 +1423,34 @@ export const pluginManifestV1Schema = z.object({
         message: `Duplicate object reference provider keys: ${[...new Set(duplicateProviders)].join(", ")}`,
         path: ["objectReferences"],
       });
+    }
+  }
+
+  if (manifest.gitProviders) {
+    const providerKeys = manifest.gitProviders.map((provider) => provider.providerKey);
+    const duplicateProviders = providerKeys.filter((key, i) => providerKeys.indexOf(key) !== i);
+    if (duplicateProviders.length > 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: `Duplicate git provider keys: ${[...new Set(duplicateProviders)].join(", ")}`,
+        path: ["gitProviders"],
+      });
+    }
+    const declared = manifest.gitProviders.flatMap((provider, providerIndex) =>
+      provider.hosts.flatMap((host) => {
+        const pattern = parseGitHostPattern(host);
+        return pattern ? [{ pattern, host, providerIndex }] : [];
+      }));
+    for (const [index, entry] of declared.entries()) {
+      const clash = declared.slice(0, index).find((other) =>
+        other.providerIndex !== entry.providerIndex && gitHostPatternsOverlap(other.pattern, entry.pattern));
+      if (clash) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `Git host "${entry.host}" overlaps "${clash.host}" declared by another git provider`,
+          path: ["gitProviders", entry.providerIndex, "hosts"],
+        });
+      }
     }
   }
 

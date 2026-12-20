@@ -124,6 +124,7 @@ import type {
   PluginPerformActionContext,
   ExecuteToolParams,
   DetectExternalObjectsParams,
+  PluginGitCredentialRequest,
   ResolveExternalObjectParams,
   RefreshExternalObjectsParams,
   PluginEnvironmentAcquireLeaseParams,
@@ -1876,6 +1877,10 @@ export function startWorkerRpcHost(options: WorkerRpcHostOptions): WorkerRpcHost
         if (!lister) throw methodNotImplemented("listConnectorTools");
         return { tools: await lister(input.connection) } satisfies ListConnectorToolsResult;
       }
+      case "resolveGitCredential": {
+        if (!plugin.definition.onResolveGitCredential) throw methodNotImplemented("resolveGitCredential");
+        return plugin.definition.onResolveGitCredential(params as PluginGitCredentialRequest);
+      }
       case "detectExternalObjects":
         return handleDetectExternalObjects(params as DetectExternalObjectsParams);
       case "workspacePrepare": {
@@ -2085,6 +2090,9 @@ export function startWorkerRpcHost(options: WorkerRpcHostOptions): WorkerRpcHost
     if (manifest.workspaceProvider && (!plugin.definition.onWorkspaceOperation || !plugin.definition.onResourceLifecycle)) {
       throw new Error("Workspace provider requires workspace operations and project lifecycle handlers");
     }
+    if (manifest.gitProviders?.length && !plugin.definition.onResolveGitCredential) {
+      throw new Error("Git providers require an onResolveGitCredential handler");
+    }
     currentConfig = params.config;
     databaseNamespace = params.databaseNamespace ?? null;
 
@@ -2119,6 +2127,7 @@ export function startWorkerRpcHost(options: WorkerRpcHostOptions): WorkerRpcHost
     if (plugin.definition.onIdleDrain) supportedMethods.push("prepareIdleSleep", "releaseIdleSleep");
     if (plugin.definition.onApiRequest) supportedMethods.push("handleApiRequest");
     if (plugin.definition.onDetectExternalObjects) supportedMethods.push("detectExternalObjects");
+    if (plugin.definition.onResolveGitCredential) supportedMethods.push("resolveGitCredential");
     if (plugin.definition.onWorkspacePrepare) supportedMethods.push("workspacePrepare");
     if (plugin.definition.onWorkspaceOperation) supportedMethods.push("workspaceOperation");
     if (plugin.definition.onResourceLifecycle) supportedMethods.push("resourceLifecycle");

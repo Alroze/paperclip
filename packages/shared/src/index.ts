@@ -368,6 +368,17 @@ export {
   resolveConnectionMethodServerUrl,
   setPluginAppDefinitions,
 } from "./app-definitions.js";
+export {
+  BUILT_IN_GIT_HOSTS,
+  RESERVED_GIT_PROVIDER_KEYS,
+  gitHostMatchesPattern,
+  gitHostPatternClaimsBuiltInHost,
+  gitHostPatternToString,
+  gitHostPatternsOverlap,
+  normalizeGitHostname,
+  parseGitHostPattern,
+  type GitHostPattern,
+} from "./git-provider-hosts.js";
 export { policyGovernsAgent } from "./tool-policy-audience.js";
 export {
   connectionSourceSlug,
@@ -1860,6 +1871,7 @@ export type {
   PluginApiRouteDeclaration,
   PluginObjectReferenceRefreshPolicy,
   PluginObjectReferenceProviderDeclaration,
+  PluginGitProviderDeclaration,
   PaperclipPluginManifestV1,
   PluginRecord,
   PluginDatabaseNamespaceRecord,
