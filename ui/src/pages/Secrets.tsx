@@ -93,6 +93,7 @@ import { EmptyState } from "../components/EmptyState";
 import { QueryErrorState, useQueryView } from "@/components/QueryView";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -3450,6 +3451,31 @@ export function Secrets() {
                   ) : null}
                 </div>
               ) : null}
+              {vaultForm.provider === "bitwarden_secrets_manager" ? (
+                <>
+                  <div className="flex flex-col gap-1.5">
+                    <label className="text-sm font-medium" htmlFor="provider-vault-bitwarden-region">Region</label>
+                    <Select
+                      value={vaultForm.region.trim().toUpperCase() === "EU" ? "EU" : "US"}
+                      onValueChange={(value) => setVaultForm((current) => ({ ...current, region: value }))}
+                    >
+                      <SelectTrigger id="provider-vault-bitwarden-region" className="w-full">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="US">US (bitwarden.com)</SelectItem>
+                        <SelectItem value="EU">EU (bitwarden.eu)</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <TextField
+                    label="Project ID"
+                    value={vaultForm.projectId}
+                    onChange={(value) => setVaultForm((current) => ({ ...current, projectId: value }))}
+                    placeholder="Lets Paperclip create secrets in this project"
+                  />
+                </>
+              ) : null}
             </div>
             {vaultForm.status === "coming_soon" || vaultForm.status === "disabled" ? (
               <p className="text-sm text-muted-foreground">
@@ -3510,9 +3536,6 @@ export function Secrets() {
                 </span>
               </label>
             ) : null}
-            {vaultForm.provider === "bitwarden_secrets_manager" ? (
-              <BitwardenSetupGuide sync={vaultForm.syncEnabled} />
-            ) : null}
             {vaultForm.provider === "aws_secrets_manager" ? (
               <div className="flex flex-col gap-4">
                 <button
@@ -3529,6 +3552,8 @@ export function Secrets() {
                 </button>
                 {vaultAdvancedOpen ? <ProviderVaultFields form={vaultForm} onChange={setVaultForm} /> : null}
               </div>
+            ) : vaultForm.provider === "bitwarden_secrets_manager" ? (
+              <BitwardenSetupGuide sync={vaultForm.syncEnabled} />
             ) : (
               <ProviderVaultFields form={vaultForm} onChange={setVaultForm} />
             )}
@@ -4279,15 +4304,6 @@ function ProviderVaultFields({
         <TextField label="KMS key id" value={form.kmsKeyId} onChange={(value) => setField("kmsKeyId", value)} placeholder="alias/paperclip-secrets" />
         <TextField label="Owner tag" value={form.ownerTag} onChange={(value) => setField("ownerTag", value)} placeholder="platform" />
         <TextField label="Environment tag" value={form.environmentTag} onChange={(value) => setField("environmentTag", value)} placeholder="prod" />
-      </div>
-    );
-  }
-
-  if (form.provider === "bitwarden_secrets_manager") {
-    return (
-      <div className="grid gap-3 sm:grid-cols-2">
-        <TextField label="Region" value={form.region} onChange={(value) => setField("region", value)} placeholder="US or EU" />
-        <TextField label="Project ID (optional)" value={form.projectId} onChange={(value) => setField("projectId", value)} placeholder="Lets Paperclip create secrets in this project" />
       </div>
     );
   }

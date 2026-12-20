@@ -503,20 +503,25 @@ The vault form shows these steps as collapsible "How to set this up in Bitwarden
 3. Optional, for write support: create a project for Paperclip-managed secrets (https://bitwarden.com/help/projects/) and set its ID as `projectId` on the vault. Without it the vault is link-only: Paperclip can link and read existing secrets but cannot create or change any.
 4. Create a machine account (Secrets Manager, Machine accounts, New; https://bitwarden.com/help/machine-accounts/). Grant it "Can read" on projects you only link and "Can read, write" on the Paperclip project.
 5. Create an access token on the machine account (https://bitwarden.com/help/access-tokens/). Bitwarden shows it once; note the expiry and replace the token before it lapses.
-6. Put the token on the server, never in the UI:
+6. Put the token on the server, never in the UI. Paste it into `cat` so it stays out of shell history:
 
 ```
-install -m 600 /dev/null "$PAPERCLIP_HOME/bitwarden-token"
-printf '%s' '<access token>' > "$PAPERCLIP_HOME/bitwarden-token"
+umask 077
+mkdir -p ~/.paperclip
+cat > ~/.paperclip/bitwarden-token
+# paste the access token, press Enter, then Ctrl-D
 ```
 
+For an install made with `paperclipai service install` (a systemd user unit named `paperclipai`; `%h` is the service user's home, adjust if your instance home differs):
+
 ```
-# systemctl edit paperclip
+systemctl --user edit paperclipai
+
 [Service]
-Environment=PAPERCLIP_SECRETS_BITWARDEN_ACCESS_TOKEN_FILE=%h/bitwarden-token
+Environment=PAPERCLIP_SECRETS_BITWARDEN_ACCESS_TOKEN_FILE=%h/.paperclip/bitwarden-token
 ```
 
-Then restart the service and use "Check connection". Failing prerequisites are reported as: no access token on the server, SDK not available on this platform, organization or token rejected (check organization ID, region, token expiry), and machine account lacking write access to the project.
+Then run `paperclipai service restart` (or restart the service in your own process manager with the variable set) and use "Check connection". Failing prerequisites are reported as: no access token on the server, SDK not available on this platform, organization or token rejected (check organization ID, region, token expiry), and machine account lacking write access to the project.
 
 Keep in sync lists the vault on the chosen interval and links new secrets. It archives only secrets that sync created, and only after they are missing from two consecutive complete listings; a failed or partial listing archives nothing. It never deletes secrets in Paperclip or Bitwarden.
 
