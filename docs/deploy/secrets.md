@@ -494,6 +494,32 @@ Paperclip, and archiving a linked secret does not restore its previous value
 (AWS does). Secrets carrying the Paperclip ownership note are shown in import
 lists but cannot be linked as external references.
 
+### Setting Up Bitwarden For Paperclip
+
+The vault form shows these steps as collapsible "How to set this up in Bitwarden" panels, and the vault row shows which prerequisite is failing after a health check.
+
+1. Secrets Manager must be enabled for the organization (it is a separate subscription from the password manager). Note the region: US is bitwarden.com, EU is bitwarden.eu, and the vault's region must match. See https://bitwarden.com/help/secrets-manager-overview/.
+2. Find the organization ID: in Secrets Manager, copy the UUID after `/organizations/` in the address bar, or take it from the organization settings.
+3. Optional, for write support: create a project for Paperclip-managed secrets (https://bitwarden.com/help/projects/) and set its ID as `projectId` on the vault. Without it the vault is link-only: Paperclip can link and read existing secrets but cannot create or change any.
+4. Create a machine account (Secrets Manager, Machine accounts, New; https://bitwarden.com/help/machine-accounts/). Grant it "Can read" on projects you only link and "Can read, write" on the Paperclip project.
+5. Create an access token on the machine account (https://bitwarden.com/help/access-tokens/). Bitwarden shows it once; note the expiry and replace the token before it lapses.
+6. Put the token on the server, never in the UI:
+
+```
+install -m 600 /dev/null "$PAPERCLIP_HOME/bitwarden-token"
+printf '%s' '<access token>' > "$PAPERCLIP_HOME/bitwarden-token"
+```
+
+```
+# systemctl edit paperclip
+[Service]
+Environment=PAPERCLIP_SECRETS_BITWARDEN_ACCESS_TOKEN_FILE=%h/bitwarden-token
+```
+
+Then restart the service and use "Check connection". Failing prerequisites are reported as: no access token on the server, SDK not available on this platform, organization or token rejected (check organization ID, region, token expiry), and machine account lacking write access to the project.
+
+Keep in sync lists the vault on the chosen interval and links new secrets. It archives only secrets that sync created, and only after they are missing from two consecutive complete listings; a failed or partial listing archives nothing. It never deletes secrets in Paperclip or Bitwarden.
+
 ### Keeping A Vault In Sync
 
 AWS and Bitwarden vaults have a **Keep in sync** setting (off by default; existing

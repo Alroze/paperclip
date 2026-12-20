@@ -145,6 +145,7 @@ import {
 } from "./secrets/secret-origin";
 import { HowSecretsWork, ManagedSecretGroup, SecretProvidedBy, SecretUsedBy } from "./secrets/secret-list-parts";
 import { ImportFromVaultDialog } from "./secrets/ImportFromVaultDialog";
+import { BitwardenHealthHint, BitwardenSetupGuide } from "./secrets/BitwardenSetupGuide";
 import { MoveToVaultDialog } from "./secrets/MoveToVaultDialog";
 import { MyUserSecretsTab } from "./secrets/MyUserSecretsTab";
 import { ProposalsTab } from "./secrets/ProposalsTab";
@@ -3509,6 +3510,9 @@ export function Secrets() {
                 </span>
               </label>
             ) : null}
+            {vaultForm.provider === "bitwarden_secrets_manager" ? (
+              <BitwardenSetupGuide sync={vaultForm.syncEnabled} />
+            ) : null}
             {vaultForm.provider === "aws_secrets_manager" ? (
               <div className="flex flex-col gap-4">
                 <button
@@ -4146,6 +4150,9 @@ function ProviderVaultCard({
         ) : (
           <p className="text-xs text-muted-foreground">Not checked yet</p>
         )}
+        {config.provider === "bitwarden_secrets_manager" && !unavailable && config.healthStatus !== "ready" ? (
+          <BitwardenHealthHint message={config.healthMessage} />
+        ) : null}
         <VaultSyncStatus config={config} />
       </div>
       {secretCount !== null ? (
