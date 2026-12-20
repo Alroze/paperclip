@@ -31,12 +31,16 @@ function harness(options: {
   synced?: SyncedSecretRow[];
   state?: SecretVaultSyncState | null;
   importSkip?: Set<string>;
+  intervalMinutes?: number;
+  nowDate?: Date;
+  gate?: Promise<void>;
 }) {
-  const vault: SyncVault = { id: "vault-1", companyId: "company-1", provider: "bitwarden_secrets_manager", state: options.state ?? null };
+  const vault: SyncVault = { id: "vault-1", companyId: "company-1", provider: "bitwarden_secrets_manager", intervalMinutes: options.intervalMinutes ?? 5, state: options.state ?? null };
   const saved: SecretVaultSyncState[] = [];
   const origins: Array<[string, string]> = [];
   const store: SecretVaultSyncStore = {
     listEnabledVaults: async () => [vault],
+    getEnabledVault: async (id) => (id === vault.id ? vault : null),
     listSyncedSecrets: async () => options.synced ?? [],
     markSyncOrigin: async (id, remoteName) => {
       origins.push([id, remoteName]);
@@ -61,6 +65,7 @@ function harness(options: {
   }));
   const secrets: SecretVaultSyncSecrets = {
     previewRemoteImport: async () => {
+      await options.gate;
       const page = options.pages[call++];
       if (page instanceof Error) throw page;
       return {
@@ -73,7 +78,7 @@ function harness(options: {
     importRemoteSecrets: importRemoteSecrets as unknown as SecretVaultSyncSecrets["importRemoteSecrets"],
     update,
   };
-  const sync = createSecretVaultSync({ store, secrets, now: () => NOW });
+  const sync = createSecretVaultSync({ store, secrets, now: () => options.nowDate ?? NOW });
   return { sync, vault, saved, origins, update, importRemoteSecrets };
 }
 
@@ -188,10 +193,53 @@ describe("secret vault sync", () => {
     expect(await h.sync.nextDeadline()).toBe(NOW.getTime() + 5 * 60_000);
 
     const none = createSecretVaultSync({
-      store: { listEnabledVaults: async () => [], listSyncedSecrets: async () => [], markSyncOrigin: async () => {}, saveState: async () => {} },
+      store: { listEnabledVaults: async () => [], getEnabledVault: async () => null, listSyncedSecrets: async () => [], markSyncOrigin: async () => {}, saveState: async () => {} },
       secrets: h.sync as never,
       now: () => NOW,
     });
     expect(await none.nextDeadline()).toBeNull();
+  });
+
+  const doneState = (at: Date): SecretVaultSyncState => ({
+    lastAttemptAt: at.toISOString(), lastSuccessAt: null, lastError: null, complete: true,
+    imported: 0, renamed: 0, archived: 0, conflicts: 0, conflictNames: [], missing: [],
+  });
+
+  it("honors a per-vault interval and rounds the next deadline up to the 5 minute tick", async () => {
+    const lastAttempt = new Date(NOW.getTime() - 2 * 60_000);
+    const slow = harness({ pages: [[]], intervalMinutes: 30, state: doneState(lastAttempt) });
+    await slow.sync.runDueVaults();
+    expect(slow.saved).toHaveLength(0);
+    const expected = Math.ceil((lastAttempt.getTime() + 30 * 60_000) / 300_000) * 300_000;
+    expect(await slow.sync.nextDeadline()).toBe(expected);
+
+    const due = harness({
+      pages: [[]], intervalMinutes: 30,
+      state: doneState(new Date(NOW.getTime() - 31 * 60_000)),
+    });
+    await due.sync.runDueVaults();
+    expect(due.saved).toHaveLength(1);
+  });
+
+  it("runs a manual sync immediately, rate limits repeats and refuses overlapping runs", async () => {
+    const stale = harness({ pages: [[candidate("a", "ALPHA")]], state: doneState(new Date(NOW.getTime() - 60_000)) });
+    const state = await stale.sync.syncNow("vault-1");
+    expect(state?.imported).toBe(1);
+
+    const recent = harness({ pages: [[]], state: doneState(new Date(NOW.getTime() - 5_000)) });
+    await expect(recent.sync.syncNow("vault-1")).rejects.toThrow(/moments? ago|a moment ago/);
+
+    expect(await recent.sync.syncNow("missing")).toBeNull();
+
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const overlap = harness({ pages: [[]], gate });
+    const first = overlap.sync.syncVault({ ...overlap.vault });
+    await expect(overlap.sync.syncNow("vault-1")).rejects.toThrow(/already running/);
+    await overlap.sync.runDueVaults();
+    expect(overlap.saved).toHaveLength(0);
+    release();
+    await first;
+    expect(overlap.saved).toHaveLength(1);
   });
 });

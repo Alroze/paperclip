@@ -6,11 +6,14 @@ import type {
   RemoteSecretImportPreviewResult,
   RemoteSecretImportResult,
 } from "@paperclipai/shared";
-import { HttpError } from "../errors.js";
+import { conflict, HttpError, tooManyRequests } from "../errors.js";
 import { isSecretProviderClientError } from "../secrets/types.js";
 import { secretService } from "./secrets.js";
 
 export const SECRET_VAULT_SYNC_INTERVAL_MS = 5 * 60_000;
+export const SECRET_VAULT_SYNC_MIN_INTERVAL_MINUTES = 5;
+const MANUAL_SYNC_MIN_SPACING_MS = 30_000;
+const runningVaults = new Set<string>();
 const PAGE_SIZE = 100;
 const MAX_PAGES = 200;
 const MAX_REPORTED_CONFLICTS = 20;
@@ -33,6 +36,7 @@ export interface SyncVault {
   id: string;
   companyId: string;
   provider: string;
+  intervalMinutes: number;
   state: SecretVaultSyncState | null;
 }
 
@@ -45,6 +49,7 @@ export interface SyncedSecretRow {
 
 export interface SecretVaultSyncStore {
   listEnabledVaults(): Promise<SyncVault[]>;
+  getEnabledVault(id: string): Promise<SyncVault | null>;
   listSyncedSecrets(vault: SyncVault): Promise<SyncedSecretRow[]>;
   markSyncOrigin(secretId: string, remoteName: string): Promise<void>;
   saveState(vault: SyncVault, state: SecretVaultSyncState): Promise<void>;
@@ -62,22 +67,37 @@ export interface SecretVaultSyncSecrets {
   update(secretId: string, patch: { name?: string; status?: "archived" }): Promise<unknown>;
 }
 
+function toSyncVault(row: typeof companySecretProviderConfigs.$inferSelect): SyncVault {
+  const interval = Number((row.config?.sync as { intervalMinutes?: unknown } | undefined)?.intervalMinutes);
+  return {
+    id: row.id,
+    companyId: row.companyId,
+    provider: row.provider,
+    intervalMinutes: Number.isInteger(interval) && interval >= SECRET_VAULT_SYNC_MIN_INTERVAL_MINUTES
+      ? interval
+      : SECRET_VAULT_SYNC_MIN_INTERVAL_MINUTES,
+    state: (row.config?.syncState as SecretVaultSyncState | undefined) ?? null,
+  };
+}
+
+const enabledVaultFilter = and(
+  inArray(companySecretProviderConfigs.status, ["ready", "warning"]),
+  sql`${companySecretProviderConfigs.config} -> 'sync' ->> 'enabled' = 'true'`,
+);
+
 export function drizzleSecretVaultSyncStore(db: Db): SecretVaultSyncStore {
   return {
     async listEnabledVaults() {
-      const rows = await db
+      const rows = await db.select().from(companySecretProviderConfigs).where(enabledVaultFilter);
+      return rows.map(toSyncVault);
+    },
+    async getEnabledVault(id) {
+      const row = await db
         .select()
         .from(companySecretProviderConfigs)
-        .where(and(
-          inArray(companySecretProviderConfigs.status, ["ready", "warning"]),
-          sql`${companySecretProviderConfigs.config} -> 'sync' ->> 'enabled' = 'true'`,
-        ));
-      return rows.map((row) => ({
-        id: row.id,
-        companyId: row.companyId,
-        provider: row.provider,
-        state: (row.config?.syncState as SecretVaultSyncState | undefined) ?? null,
-      }));
+        .where(and(eq(companySecretProviderConfigs.id, id), enabledVaultFilter))
+        .then((rows) => rows[0] ?? null);
+      return row ? toSyncVault(row) : null;
     },
     async listSyncedSecrets(vault) {
       const rows = await db
@@ -140,10 +160,22 @@ export function createSecretVaultSync(deps: {
   const intervalMs = deps.intervalMs ?? SECRET_VAULT_SYNC_INTERVAL_MS;
 
   function dueAt(vault: SyncVault): number {
-    return vault.state ? Date.parse(vault.state.lastAttemptAt) + intervalMs : 0;
+    if (!vault.state) return 0;
+    const interval = Math.max(vault.intervalMinutes * 60_000, intervalMs);
+    return Date.parse(vault.state.lastAttemptAt) + interval;
   }
 
   async function syncVault(vault: SyncVault): Promise<SecretVaultSyncState> {
+    if (runningVaults.has(vault.id)) throw conflict("A sync is already running for this vault");
+    runningVaults.add(vault.id);
+    try {
+      return await syncVaultUnguarded(vault);
+    } finally {
+      runningVaults.delete(vault.id);
+    }
+  }
+
+  async function syncVaultUnguarded(vault: SyncVault): Promise<SecretVaultSyncState> {
     const attemptedAt = now().toISOString();
     const previous = vault.state;
     const state: SecretVaultSyncState = {
@@ -255,14 +287,24 @@ export function createSecretVaultSync(deps: {
       const vaults = await deps.store.listEnabledVaults();
       for (const vault of vaults) {
         if (signal?.aborted) return;
-        if (dueAt(vault) > now().getTime()) continue;
+        if (dueAt(vault) > now().getTime() || runningVaults.has(vault.id)) continue;
         await syncVault(vault);
       }
+    },
+    async syncNow(vaultId: string): Promise<SecretVaultSyncState | null> {
+      const vault = await deps.store.getEnabledVault(vaultId);
+      if (!vault) return null;
+      if (runningVaults.has(vault.id)) throw conflict("A sync is already running for this vault");
+      if (vault.state && now().getTime() - Date.parse(vault.state.lastAttemptAt) < MANUAL_SYNC_MIN_SPACING_MS) {
+        throw tooManyRequests("This vault was synced a moment ago. Try again shortly.");
+      }
+      return syncVault(vault);
     },
     async nextDeadline(): Promise<number | null> {
       const vaults = await deps.store.listEnabledVaults();
       if (vaults.length === 0) return null;
-      return Math.min(...vaults.map(dueAt));
+      const earliest = Math.min(...vaults.map(dueAt));
+      return earliest === 0 ? 0 : Math.ceil(earliest / intervalMs) * intervalMs;
     },
   };
 }

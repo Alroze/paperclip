@@ -498,8 +498,13 @@ lists but cannot be linked as external references.
 
 AWS and Bitwarden vaults have a **Keep in sync** setting (off by default; existing
 vaults are unchanged). When on, the server reconciles the vault with Paperclip
-about every five minutes, using the same listing and import rules as
-**Import secrets from it**:
+using the same listing and import rules as **Import secrets from it**. The
+check interval is a per-vault setting (`sync.intervalMinutes`, whole minutes from
+5 to 1440, default 5). The background job wakes on a fixed five-minute grid and
+runs a vault only when it is due (last attempt plus its interval), so a vault is
+checked at the first grid tick at or after it becomes due. **Sync now** in the
+vault menu runs the same code immediately; it is refused while a sync of that
+vault is running and rate limited to one run per 30 seconds per vault:
 
 - A secret in the vault that Paperclip does not know yet is linked as an
   external-reference secret, named after the remote secret. Values are never

@@ -272,7 +272,10 @@ export const createUserSecretDeclarationSchema = secretBindingTargetSchema.exten
 
 export type CreateUserSecretDeclaration = z.infer<typeof createUserSecretDeclarationSchema>;
 
-const vaultSyncSettingSchema = z.object({ enabled: z.boolean() }).strict();
+const vaultSyncSettingSchema = z.object({
+  enabled: z.boolean(),
+  intervalMinutes: z.number().int().min(5).max(1440).optional(),
+}).strict();
 
 const safeShortText = z.string().trim().min(1).max(160);
 const optionalSafeShortText = safeShortText.optional().nullable();

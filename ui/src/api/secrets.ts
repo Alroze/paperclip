@@ -182,6 +182,8 @@ export const secretsApi = {
     api.post<CompanySecretProviderConfig>(`/secret-provider-configs/${id}/default`, {}),
   checkProviderConfigHealth: (id: string) =>
     api.post<SecretProviderConfigHealthResponse>(`/secret-provider-configs/${id}/health`, {}),
+  syncProviderConfig: (id: string) =>
+    api.post<Record<string, unknown>>(`/secret-provider-configs/${id}/sync`, {}),
   create: (companyId: string, data: CreateSecretInput) =>
     api.post<CompanySecret>(`/companies/${companyId}/secrets`, data),
   update: (id: string, data: UpdateSecretInput) =>
