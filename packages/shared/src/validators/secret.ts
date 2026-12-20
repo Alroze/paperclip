@@ -272,6 +272,8 @@ export const createUserSecretDeclarationSchema = secretBindingTargetSchema.exten
 
 export type CreateUserSecretDeclaration = z.infer<typeof createUserSecretDeclarationSchema>;
 
+const vaultSyncSettingSchema = z.object({ enabled: z.boolean() }).strict();
+
 const safeShortText = z.string().trim().min(1).max(160);
 const optionalSafeShortText = safeShortText.optional().nullable();
 
@@ -301,6 +303,7 @@ export const awsSecretsManagerProviderConfigSchema = z.object({
   kmsKeyId: z.string().trim().min(1).max(512).optional().nullable(),
   ownerTag: optionalSafeShortText,
   environmentTag: optionalSafeShortText,
+  sync: vaultSyncSettingSchema.optional(),
 }).strict();
 
 export const bitwardenSecretsManagerProviderConfigSchema = z.object({
@@ -313,6 +316,7 @@ export const bitwardenSecretsManagerProviderConfigSchema = z.object({
     /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
     "Invalid Bitwarden project ID",
   ).optional().nullable(),
+  sync: vaultSyncSettingSchema.optional(),
 }).strict();
 
 export const gcpSecretManagerProviderConfigSchema = z.object({

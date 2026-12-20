@@ -38,6 +38,7 @@ export const DELIVERY_QUEUES = {
   statusCardEvaluation: "status-card-evaluation",
   runEvidenceMigration: "run-evidence-migration",
   providerTraceRetention: "provider-trace-retention",
+  secretVaultSync: "secret-vault-sync",
   nativeRunnerEvidenceRetention: "native-runner-evidence-retention",
   externalObjectRefresh: "external-object-refresh",
   databaseBackups: "database-backups",
