@@ -37,6 +37,7 @@ const mockSecretService = vi.hoisted(() => ({
   removeCurrentUserSecretValue: vi.fn(),
   previewRemoteImport: vi.fn(),
   importRemoteSecrets: vi.fn(),
+  moveSecretsToVault: vi.fn(),
   listBindingReferences: vi.fn(),
   listAccessEvents: vi.fn(),
   listAgentSecretAccess: vi.fn(),
@@ -213,6 +214,32 @@ describe("secret routes", () => {
     expect(mockLogActivity).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
       companyId: "company-1", actorType: "user", actorId: "user-1", action: "secret.created", entityId: "secret-1",
     }));
+  });
+
+  it("moves secrets to a vault for board actors and logs each result without values", async () => {
+    const secretId = "11111111-1111-4111-8111-111111111111";
+    mockSecretService.moveSecretsToVault.mockResolvedValue({
+      movedCount: 1, skippedCount: 0, failedCount: 0,
+      results: [{ secretId, name: "OpenAI", status: "moved", reason: null, warning: null }],
+    });
+    const body = { secretIds: [secretId], targetProvider: "bitwarden_secrets_manager", targetProviderConfigId: "22222222-2222-4222-8222-222222222222", sourceCleanup: "keep" };
+    const res = await request(createApp()).post("/api/companies/company-1/secrets/move-to-vault").send(body);
+
+    expect(res.status).toBe(200);
+    expect(mockSecretService.moveSecretsToVault).toHaveBeenCalledWith("company-1", expect.objectContaining({ secretIds: [secretId], targetProvider: "bitwarden_secrets_manager" }));
+    expect(mockLogActivity).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      companyId: "company-1", action: "secret.moved", entityId: secretId,
+    }));
+    expect(JSON.stringify(mockLogActivity.mock.calls)).not.toMatch(/value/i);
+
+    const denied = await request(createApp()).post("/api/companies/company-2/secrets/move-to-vault").send(body);
+    expect(denied.status).toBe(403);
+    const agent = await request(createApp({ type: "agent", agentId: "33333333-3333-4333-8333-333333333333", companyId: "company-1" }))
+      .post("/api/companies/company-1/secrets/move-to-vault").send(body);
+    expect(agent.status).toBe(403);
+    const tooMany = await request(createApp()).post("/api/companies/company-1/secrets/move-to-vault")
+      .send({ ...body, secretIds: Array.from({ length: 101 }, () => secretId) });
+    expect(tooMany.status).toBe(400);
   });
 
   it.each([undefined, "board-supplied-value"])("denies cross-company board creation before body validation %j", async (value) => {

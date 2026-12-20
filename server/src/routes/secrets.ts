@@ -6,6 +6,7 @@ import {
   createSecretSchema,
   createUserSecretDefinitionSchema,
   createUserSecretValueSchema,
+  moveSecretsToVaultSchema,
   remoteSecretImportPreviewSchema,
   remoteSecretImportSchema,
   rotateSecretSchema,
@@ -1030,6 +1031,44 @@ export function secretRoutes(db: Db, deps: SecretRoutesDeps = {}) {
           errorCount: result.errorCount,
         },
       });
+
+      res.json(result);
+    },
+  );
+
+  router.post(
+    "/companies/:companyId/secrets/move-to-vault",
+    validate(moveSecretsToVaultSchema),
+    async (req, res) => {
+      assertBoard(req);
+      const companyId = req.params.companyId as string;
+      assertCompanyAccess(req, companyId);
+
+      const result = await svc.moveSecretsToVault(companyId, {
+        secretIds: req.body.secretIds,
+        targetProvider: req.body.targetProvider,
+        targetProviderConfigId: req.body.targetProviderConfigId ?? null,
+        sourceCleanup: req.body.sourceCleanup,
+      });
+
+      for (const row of result.results) {
+        await logActivity(db, {
+          companyId,
+          actorType: "user",
+          actorId: req.actor.userId ?? "board",
+          action: row.status === "moved" ? "secret.moved" : "secret.move_not_applied",
+          entityType: "secret",
+          entityId: row.secretId,
+          details: {
+            status: row.status,
+            reason: row.reason,
+            warning: row.warning,
+            targetProvider: req.body.targetProvider,
+            targetProviderConfigId: req.body.targetProviderConfigId ?? null,
+            sourceCleanup: req.body.sourceCleanup ?? "keep",
+          },
+        });
+      }
 
       res.json(result);
     },
