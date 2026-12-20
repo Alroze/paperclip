@@ -1119,6 +1119,7 @@ export type {
   ProjectBudgetSummary,
   ProjectRepository,
   ProjectRepositoryOptions,
+  ProjectGitSourceProvider,
   ProjectEnvironmentOptions,
   ProjectGitAuthorization,
   ProjectCodebase,
