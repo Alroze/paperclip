@@ -107,6 +107,9 @@ import type {
   PluginPerformActionContext,
   ExecuteToolParams,
   DetectExternalObjectsParams,
+  PluginGitCredentialRequest,
+  ResolvePullRequestParams,
+  FindPullRequestsParams,
   ResolveExternalObjectParams,
   RefreshExternalObjectsParams,
   PluginEnvironmentAcquireLeaseParams,
@@ -1590,6 +1593,15 @@ export function startWorkerRpcHost(options: WorkerRpcHostOptions): WorkerRpcHost
         },
       },
 
+      connections: {
+        async list(input) {
+          return callHost("connections.list", { companyId: input.companyId });
+        },
+        async getCredential(input) {
+          return callHost("connections.getCredential", { companyId: input.companyId, connectionId: input.connectionId });
+        },
+      },
+
       metrics: {
         async write(name: string, value: number, tags?: Record<string, string>): Promise<void> {
           await callHost("metrics.write", { name, value, tags });
@@ -1792,6 +1804,18 @@ export function startWorkerRpcHost(options: WorkerRpcHostOptions): WorkerRpcHost
         if (!lister) throw methodNotImplemented("listConnectorTools");
         return { tools: await lister(input.connection) } satisfies ListConnectorToolsResult;
       }
+      case "resolveGitCredential": {
+        if (!plugin.definition.onResolveGitCredential) throw methodNotImplemented("resolveGitCredential");
+        return plugin.definition.onResolveGitCredential(params as PluginGitCredentialRequest);
+      }
+      case "resolvePullRequest": {
+        if (!plugin.definition.onResolvePullRequest) throw methodNotImplemented("resolvePullRequest");
+        return plugin.definition.onResolvePullRequest(params as ResolvePullRequestParams);
+      }
+      case "findPullRequests": {
+        if (!plugin.definition.onFindPullRequests) throw methodNotImplemented("findPullRequests");
+        return plugin.definition.onFindPullRequests(params as FindPullRequestsParams);
+      }
       case "detectExternalObjects":
         return handleDetectExternalObjects(params as DetectExternalObjectsParams);
       case "workspacePrepare": {
@@ -1941,6 +1965,13 @@ export function startWorkerRpcHost(options: WorkerRpcHostOptions): WorkerRpcHost
     if (manifest.workspaceProvider && (!plugin.definition.onWorkspaceOperation || !plugin.definition.onResourceLifecycle)) {
       throw new Error("Workspace provider requires workspace operations and project lifecycle handlers");
     }
+    if (manifest.capabilities.includes("git.credentials.provide") && manifest.gitProviders?.length && !plugin.definition.onResolveGitCredential) {
+      throw new Error("Git credential providers require an onResolveGitCredential handler");
+    }
+    if (manifest.capabilities.includes("git.pull-requests.resolve") && manifest.gitProviders?.length
+      && (!plugin.definition.onResolvePullRequest || !plugin.definition.onFindPullRequests)) {
+      throw new Error("Git pull request providers require onResolvePullRequest and onFindPullRequests handlers");
+    }
     currentConfig = params.config;
     databaseNamespace = params.databaseNamespace ?? null;
 
@@ -1975,6 +2006,9 @@ export function startWorkerRpcHost(options: WorkerRpcHostOptions): WorkerRpcHost
     if (plugin.definition.onIdleDrain) supportedMethods.push("prepareIdleSleep", "releaseIdleSleep");
     if (plugin.definition.onApiRequest) supportedMethods.push("handleApiRequest");
     if (plugin.definition.onDetectExternalObjects) supportedMethods.push("detectExternalObjects");
+    if (plugin.definition.onResolveGitCredential) supportedMethods.push("resolveGitCredential");
+    if (plugin.definition.onResolvePullRequest) supportedMethods.push("resolvePullRequest");
+    if (plugin.definition.onFindPullRequests) supportedMethods.push("findPullRequests");
     if (plugin.definition.onWorkspacePrepare) supportedMethods.push("workspacePrepare");
     if (plugin.definition.onWorkspaceOperation) supportedMethods.push("workspaceOperation");
     if (plugin.definition.onResourceLifecycle) supportedMethods.push("resourceLifecycle");

@@ -1,6 +1,6 @@
 import type { PluginWorkspaceParams, PluginWorkspacePrepareParams, PluginWorkspacePrepareResult, PluginWorkspaceResult } from "./workspace-provider.js";
 import type { PluginEnvironmentTaskParams, PluginEnvironmentTaskResult } from "./environment-tasks.js";
-import type { PluginAgentRuntimeState, PluginAgentRuntimeIdentity } from "./types.js";
+import type { PluginAgentRuntimeState, PluginAgentRuntimeIdentity, ConnectionCredential, PluginConnectionSummary } from "./types.js";
 import type { AgentLifecycleRequest, AgentLifecycleResult, RunStartupStage } from "@paperclipai/shared";
 import type {
   AiConnectionRouterRequest,
@@ -526,6 +526,64 @@ export interface PluginExternalObjectSourceContext {
   sourceRecordId: string | null;
   documentKey: string | null;
   propertyKey: string | null;
+}
+
+export type PluginGitCredentialOperation = "read" | "write";
+
+export interface PluginGitCredentialRequest {
+  companyId: string;
+  providerKey: string;
+  host: string;
+  remoteUrl: string;
+  operation: PluginGitCredentialOperation;
+  projectId: string | null;
+  projectWorkspaceId: string | null;
+  issueId: string | null;
+  agentId: string | null;
+  runId: string | null;
+}
+
+export interface PluginGitCredentialResult {
+  username?: string;
+  token?: string;
+  authorizationHeader?: string;
+  expiresAt?: string | null;
+}
+
+export type PluginPullRequestState = "open" | "draft" | "merged" | "closed";
+
+export interface PluginPullRequestRecord {
+  url: string;
+  number?: number | null;
+  state: PluginPullRequestState;
+  headRef?: string | null;
+  headSha?: string | null;
+  baseRef?: string | null;
+  mergeCommitSha?: string | null;
+  additions?: number | null;
+  deletions?: number | null;
+  changedFiles?: number | null;
+}
+
+export interface ResolvePullRequestParams {
+  companyId: string;
+  providerKey: string;
+  host: string;
+  url: string;
+}
+
+export interface FindPullRequestsParams {
+  companyId: string;
+  providerKey: string;
+  host: string;
+  repoUrl: string;
+  headSha: string;
+  baseRef: string | null;
+}
+
+export interface FindPullRequestsResult {
+  pullRequests: PluginPullRequestRecord[];
+  complete: boolean;
 }
 
 export interface DetectExternalObjectsParams {
@@ -1471,6 +1529,9 @@ export interface HostToWorkerMethods {
   /** @see PLUGIN_SPEC.md §13.10 */
   executeTool: [params: ExecuteToolParams, result: ToolResult];
   listConnectorTools: [params: ListConnectorToolsParams, result: ListConnectorToolsResult];
+  resolveGitCredential: [params: PluginGitCredentialRequest, result: PluginGitCredentialResult | null];
+  resolvePullRequest: [params: ResolvePullRequestParams, result: PluginPullRequestRecord | null];
+  findPullRequests: [params: FindPullRequestsParams, result: FindPullRequestsResult];
   detectExternalObjects: [
     params: DetectExternalObjectsParams,
     result: DetectExternalObjectsResult,
@@ -1622,6 +1683,9 @@ export const HOST_TO_WORKER_OPTIONAL_METHODS: readonly HostToWorkerMethodName[] 
   "performAction",
   "executeTool",
   "listConnectorTools",
+  "resolveGitCredential",
+  "resolvePullRequest",
+  "findPullRequests",
   "detectExternalObjects",
   "routeAiConnection",
   "getAiProviderCatalog",
@@ -1817,6 +1881,15 @@ export interface WorkerToHostMethods {
   "secrets.resolve": [
     params: { secretRef: string | EnvSecretRefBinding; companyId?: string; configPath?: string },
     result: string,
+  ];
+
+  "connections.list": [
+    params: { companyId: string },
+    result: PluginConnectionSummary[],
+  ];
+  "connections.getCredential": [
+    params: { companyId: string; connectionId: string },
+    result: ConnectionCredential | null,
   ];
 
   // Activity

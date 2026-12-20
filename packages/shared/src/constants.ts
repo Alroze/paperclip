@@ -1642,6 +1642,8 @@ export const PLUGIN_CAPABILITIES = [
   "external.objects.read",
   "external.objects.write",
   "external.objects.refresh",
+  "git.credentials.provide",
+  "git.pull-requests.resolve",
   // Plugin State
   "plugin.state.read",
   "plugin.state.write",
@@ -1659,6 +1661,7 @@ export const PLUGIN_CAPABILITIES = [
   "agent.tools.register",
   // Connectors
   "connectors.provide",
+  "connections.credentials.read",
   // UI
   "instance.settings.register",
   "ui.sidebar.register",

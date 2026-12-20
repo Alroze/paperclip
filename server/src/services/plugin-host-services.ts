@@ -1,3 +1,4 @@
+import { getPluginConnectionCredential, listPluginConnections } from "./plugin-connection-credentials.js";
 import { assertAgentInteraction } from "./agent-interaction-policy.js";
 import { currentPluginInteractionOrigin } from "./plugin-interaction-context.js";
 import { projectGitAuthorizationService } from "./project-git-authorization.js";
@@ -1731,6 +1732,22 @@ export function buildHostServices(
         const companyId = ensureCompanyId(params.companyId);
         await ensurePluginAvailableForCompany(companyId);
         return secretsHandler.resolve({ ...params, companyId });
+      },
+    },
+
+    connections: {
+      async list(params) {
+        const companyId = ensureCompanyId(params.companyId);
+        await ensurePluginAvailableForCompany(companyId);
+        return listPluginConnections(db, pluginKey, companyId);
+      },
+      async getCredential(params) {
+        const companyId = ensureCompanyId(params.companyId);
+        await ensurePluginAvailableForCompany(companyId);
+        return getPluginConnectionCredential(db, { id: pluginId, key: pluginKey }, {
+          companyId,
+          connectionId: params.connectionId,
+        });
       },
     },
 

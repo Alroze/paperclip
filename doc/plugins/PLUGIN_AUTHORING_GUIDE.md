@@ -204,6 +204,79 @@ candidates and return provider-stable identities. Implement
 Paperclip owns inline markdown rendering; plugins must not return React, HTML,
 or `dangerouslySetInnerHTML` content for inline references.
 
+## Connector sign-in with OAuth
+
+A plugin-served connector method (`transport: "plugin"`) can declare `auth: "oauth"` with customer-supplied endpoints. Declare `defaults.authorizationEndpoint`, `defaults.tokenEndpoint` and optionally `defaults.scopesHint` and `oauthClientSecretRequired`. Endpoint templates may use `{key}` placeholders that name properties of the method's `settingsSchema`, for example `https://login.example.com/{tenantId}/oauth2/v2.0/authorize`. Placeholder values are limited to letters, digits, dots, dashes and underscores. Paperclip-managed strategies (`oauthStrategy`) are not available to plugins.
+
+The operator registers their own OAuth client, enters its id and secret on the Connections page, and signs in through the same flow as built-in connectors. Tokens are stored as Paperclip secrets. The worker never reads the vault: tool handlers receive `runCtx.connection.credential`, which is `{ kind: "api_key", value }` or `{ kind: "oauth", accessToken, expiresAt? }`. Paperclip refreshes the token before the call and never passes the refresh token to the worker.
+
+For background work outside a tool call, declare `connectors.provide` and `connections.credentials.read`, then use `ctx.connections.list({ companyId })` to show the plugin's connections (non-secret metadata only) and `ctx.connections.getCredential({ companyId, connectionId })` to get a current credential. Only company-owned connections of the plugin's own connectors are available, each read is recorded in the activity log, and the result must never be logged.
+
+## Git hosting providers
+
+A plugin can serve git hosts other than GitHub. Declare `gitProviders` in the
+manifest together with the `git.credentials.provide` capability.
+
+```ts
+gitProviders: [
+  {
+    providerKey: "example-git",
+    displayName: "Example Git",
+    hosts: ["git.example.com", "*.example-hosting.com"],
+  },
+],
+```
+
+Each host is an exact hostname or a `*.domain` suffix pattern with at least two
+labels, and is served over HTTPS only (no ports, no URL credentials). `github.com`
+and its subdomains are reserved for the built-in GitHub integration, and the
+provider key `github` is reserved. Two plugins cannot claim overlapping hosts or
+the same provider key; the install or upgrade is rejected.
+
+Implement `onResolveGitCredential()` in the worker. Paperclip calls it each time
+a run (or host-side workspace preparation) needs to clone, fetch, or push to a
+matching host. The request carries the company, provider key, host, remote URL,
+`read` or `write` operation, and the project, issue, agent, and run when known.
+Return `null` for no credential, or one of:
+
+- `{ token, username?, expiresAt? }` for HTTP basic authentication through a
+  host-scoped git credential helper.
+- `{ authorizationHeader, expiresAt? }` for an `Authorization` header value such
+  as `Bearer ...`.
+
+Return short-lived values scoped to the request. Paperclip passes them to git
+through the process environment only, never argv, URLs, or disk, never logs them,
+and does not persist them. Control characters, oversized values, `secret://`
+references, or an already-expired `expiresAt` cause the result to be ignored.
+
+### Pull request tracking for git providers
+
+Declare `git.pull-requests.resolve` alongside `gitProviders` and implement two
+worker hooks so delivery and merge tracking work for the provider's hosts:
+
+- `onResolvePullRequest({ companyId, providerKey, host, url })` returns the
+  current record for one pull request URL (`state` of `open`, `draft`,
+  `merged`, or `closed`, plus `headSha`, `headRef`, `baseRef`, `mergeCommitSha`,
+  and diff counts when known), or `null` when it does not exist.
+- `onFindPullRequests({ companyId, providerKey, host, repoUrl, headSha, baseRef })`
+  returns the pull requests whose head is that commit. Set `complete: false`
+  when the answer may omit pull requests, so Paperclip reports delivery as
+  unknown instead of undelivered.
+
+Paperclip uses them to:
+
+- prove that an execution workspace branch was delivered (a merged pull request
+  whose head is the workspace head and whose base is the destination branch,
+  with a merge commit) before cleaning it up;
+- refresh `pull_request` work products whose URL is on a provider host;
+- require registered pull request deliverables on provider hosts to be merged
+  before a native run can complete a task.
+
+A work product's `provider` can be the plugin's `providerKey`. Any URL on a
+provider host that is registered as a `pull_request` work product, or cited as a
+`pull_request` artifact, is treated as a pull request identity and passed to
+`onResolvePullRequest` unchanged.
+
 ## Scaffold a plugin
 
 Use the CLI scaffold command:
