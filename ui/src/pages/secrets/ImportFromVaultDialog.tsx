@@ -62,7 +62,7 @@ const KEY_PATTERN = /^[a-z0-9_.-]+$/;
 const PAGE_SIZE = 50;
 
 function isAwsSelectable(config: CompanySecretProviderConfig) {
-  if (config.provider !== "aws_secrets_manager") return false;
+  if (config.provider !== "aws_secrets_manager" && config.provider !== "bitwarden_secrets_manager") return false;
   return config.status === "ready" || config.status === "warning";
 }
 
@@ -83,7 +83,7 @@ function pickDefaultVault(
 }
 
 function awsVaultOptions(configs: CompanySecretProviderConfig[]): CompanySecretProviderConfig[] {
-  return configs.filter((vault) => vault.provider === "aws_secrets_manager");
+  return configs.filter((vault) => vault.provider === "aws_secrets_manager" || vault.provider === "bitwarden_secrets_manager");
 }
 
 function formatRelativeShort(value: string | null | undefined): string {
@@ -130,6 +130,12 @@ function isPermissionError(error: unknown): boolean {
     message.includes("access denied") ||
     message.includes("not authorized")
   );
+}
+
+function isBitwardenError(error: unknown): boolean {
+  if (!(error instanceof ApiError)) return false;
+  const details = (error.body as { details?: { provider?: unknown } } | null)?.details;
+  return details?.provider === "bitwarden_secrets_manager";
 }
 
 function isThrottlingError(error: unknown): boolean {
@@ -971,6 +977,9 @@ function SelectStep(props: SelectStepProps) {
                   </span>
                   <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                     <span className="truncate font-mono text-sm">{candidate.remoteName}</span>
+                    {typeof meta.projectName === "string" && meta.projectName ? (
+                      <span className="truncate text-xs text-muted-foreground">Project: {meta.projectName}</span>
+                    ) : null}
                     {conflictNote && (
                       <span className="text-xs text-muted-foreground">{conflictNote}</span>
                     )}
@@ -1018,6 +1027,7 @@ function PreviewError({
   onManageVaults?: () => void;
 }) {
   const isPermission = isPermissionError(error);
+  const isBitwarden = isBitwardenError(error);
   const isThrottling = isThrottlingError(error);
   return (
     <div role="alert" className="flex flex-col gap-2" data-testid="preview-error-banner">
@@ -1025,9 +1035,11 @@ function PreviewError({
         <TriangleAlert className="mt-0.5 size-4 shrink-0" aria-hidden />
         <span>
           {isPermission
-            ? "AWS denied access. Paperclip's role can't list the secrets in this vault."
+            ? isBitwarden
+              ? "Bitwarden denied access. Paperclip's machine account can't list the secrets in this vault."
+              : "AWS denied access. Paperclip's role can't list the secrets in this vault."
             : isThrottling
-              ? "AWS is limiting requests right now. Wait a moment, then try again."
+              ? "The vault is limiting requests right now. Wait a moment, then try again."
               : "Paperclip couldn't load the secrets in this vault."}{" "}
           {isPermission && onManageVaults && (
             <button type="button" className="underline underline-offset-4" onClick={onManageVaults}>
@@ -1037,7 +1049,9 @@ function PreviewError({
         </span>
       </p>
       <p className="text-xs text-muted-foreground">
-        {isPermission ? (
+        {isPermission && isBitwarden ? (
+          <>Grant the machine account read access to the secrets you want to link, and check its access token.</>
+        ) : isPermission ? (
           <>
             The role needs the <code className="font-mono">secretsmanager:ListSecrets</code>{" "}
             permission.{" "}

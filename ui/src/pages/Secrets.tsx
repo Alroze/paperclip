@@ -201,6 +201,7 @@ type ProviderVaultForm = {
   isDefault: boolean;
   backupReminderAcknowledged: boolean;
   region: string;
+  organizationId: string;
   namespace: string;
   secretNamePrefix: string;
   kmsKeyId: string;
@@ -236,6 +237,7 @@ const EMPTY_PROVIDER_CONFIGS: CompanySecretProviderConfig[] = [];
 const PROVIDER_ORDER: SecretProvider[] = [
   "local_encrypted",
   "aws_secrets_manager",
+  "bitwarden_secrets_manager",
   "gcp_secret_manager",
   "vault",
 ];
@@ -252,6 +254,7 @@ function emptyProviderVaultForm(provider: SecretProvider = "local_encrypted"): P
     isDefault: false,
     backupReminderAcknowledged: false,
     region: "",
+    organizationId: "",
     namespace: "",
     secretNamePrefix: "",
     kmsKeyId: "",
@@ -306,6 +309,7 @@ function providerVaultFormFromConfig(config: CompanySecretProviderConfig): Provi
     backupReminderAcknowledged:
       Boolean((config.config as Record<string, unknown> | undefined)?.backupReminderAcknowledged),
     region: providerConfigValue(config.config, "region"),
+    organizationId: providerConfigValue(config.config, "organizationId"),
     namespace: providerConfigValue(config.config, "namespace"),
     secretNamePrefix: providerConfigValue(config.config, "secretNamePrefix"),
     kmsKeyId: providerConfigValue(config.config, "kmsKeyId"),
@@ -690,6 +694,11 @@ function buildProviderVaultConfig(form: ProviderVaultForm): Record<string, unkno
         ownerTag: compact(form.ownerTag),
         environmentTag: compact(form.environmentTag),
       };
+    case "bitwarden_secrets_manager":
+      return {
+        organizationId: form.organizationId.trim(),
+        region: form.region.trim().toUpperCase() || null,
+      };
     case "gcp_secret_manager":
       return {
         projectId: compact(form.projectId),
@@ -1040,7 +1049,9 @@ export function Secrets() {
   const vaultRegionError =
     vaultForm.provider === "aws_secrets_manager" && !vaultForm.region.trim()
       ? "Enter the AWS region, such as us-east-1."
-      : null;
+      : vaultForm.provider === "bitwarden_secrets_manager" && !vaultForm.organizationId.trim()
+        ? "Enter the Bitwarden organization ID."
+        : null;
 
   const unifiedRows = useMemo<UnifiedSecretRow[]>(
     () => [
@@ -3284,14 +3295,18 @@ export function Secrets() {
                 ? `Edit ${editingVault.displayName}`
                 : vaultForm.provider === "aws_secrets_manager"
                   ? "Connect AWS Secrets Manager"
-                  : vaultForm.provider === "local_encrypted"
+                  : vaultForm.provider === "bitwarden_secrets_manager"
+                    ? "Connect Bitwarden Secrets Manager"
+                    : vaultForm.provider === "local_encrypted"
                     ? "Add a Paperclip-encrypted vault"
                     : `Add a ${providerLabel(providers, vaultForm.provider)} vault`}
             </DialogTitle>
             <DialogDescription>
               {vaultForm.provider === "aws_secrets_manager"
                 ? "Paperclip connects with the AWS role its server runs as. No access keys are stored."
-                : "Only settings are saved here. Credentials stay with Paperclip's server."}
+                : vaultForm.provider === "bitwarden_secrets_manager"
+                  ? "Paperclip connects with the machine-account access token configured on its server. The token is never stored here."
+                  : "Only settings are saved here. Credentials stay with Paperclip's server."}
             </DialogDescription>
           </DialogHeader>
           <form
@@ -3331,6 +3346,24 @@ export function Secrets() {
                     value={vaultForm.region}
                     onChange={(event) => setVaultForm((current) => ({ ...current, region: event.target.value }))}
                     placeholder="us-east-1"
+                    autoComplete="off"
+                    spellCheck={false}
+                    className="font-mono"
+                    aria-invalid={vaultAttempted && Boolean(vaultRegionError)}
+                  />
+                  {vaultAttempted && vaultRegionError ? (
+                    <p className="text-xs text-destructive" role="alert">{vaultRegionError}</p>
+                  ) : null}
+                </div>
+              ) : null}
+              {vaultForm.provider === "bitwarden_secrets_manager" ? (
+                <div className="flex flex-col gap-1.5">
+                  <label className="text-sm font-medium" htmlFor="provider-vault-bitwarden-org">Organization ID</label>
+                  <Input
+                    id="provider-vault-bitwarden-org"
+                    value={vaultForm.organizationId}
+                    onChange={(event) => setVaultForm((current) => ({ ...current, organizationId: event.target.value }))}
+                    placeholder="00000000-0000-0000-0000-000000000000"
                     autoComplete="off"
                     spellCheck={false}
                     className="font-mono"
@@ -3414,7 +3447,7 @@ export function Secrets() {
                   ? "Saving…"
                   : editingVault
                     ? "Save changes"
-                    : vaultForm.provider === "aws_secrets_manager"
+                    : vaultForm.provider === "aws_secrets_manager" || vaultForm.provider === "bitwarden_secrets_manager"
                       ? "Connect vault"
                       : "Add vault"}
               </Button>
@@ -4024,7 +4057,7 @@ function ProviderVaultCard({
           <DropdownMenuItem onSelect={onHealthCheck}>
             <RefreshCw className="h-4 w-4" /> Check connection
           </DropdownMenuItem>
-          {config.provider === "aws_secrets_manager" ? (
+          {config.provider === "aws_secrets_manager" || config.provider === "bitwarden_secrets_manager" ? (
             <DropdownMenuItem
               onSelect={onImportSecrets}
               disabled={Boolean(blockReason)}
@@ -4093,6 +4126,14 @@ function ProviderVaultFields({
         <TextField label="KMS key id" value={form.kmsKeyId} onChange={(value) => setField("kmsKeyId", value)} placeholder="alias/paperclip-secrets" />
         <TextField label="Owner tag" value={form.ownerTag} onChange={(value) => setField("ownerTag", value)} placeholder="platform" />
         <TextField label="Environment tag" value={form.environmentTag} onChange={(value) => setField("environmentTag", value)} placeholder="prod" />
+      </div>
+    );
+  }
+
+  if (form.provider === "bitwarden_secrets_manager") {
+    return (
+      <div className="grid gap-3 sm:grid-cols-2">
+        <TextField label="Region" value={form.region} onChange={(value) => setField("region", value)} placeholder="US or EU" />
       </div>
     );
   }
