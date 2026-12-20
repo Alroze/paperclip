@@ -292,10 +292,15 @@ export interface ToolRunContext {
  * that call only; the worker never reads the vault and never sees another
  * connection's credential.
  */
-export interface ConnectionCredential {
-  kind: "api_key";
-  value: string;
-}
+export type ConnectionCredential =
+  | { kind: "api_key"; value: string }
+  | {
+      kind: "oauth";
+      /** A current access token. The refresh token never leaves the host. */
+      accessToken: string;
+      /** ISO timestamp after which the token must not be used. */
+      expiresAt?: string;
+    };
 
 /** The connection a plugin connector tool runs on. */
 export interface ToolRunConnection {
@@ -324,6 +329,37 @@ export interface ConnectorToolDescriptor {
   description?: string;
   risk: "read" | "write" | "destructive";
   parametersSchema: Record<string, unknown>;
+}
+
+/** Non-secret metadata of one of this plugin's connections. */
+export interface PluginConnectionSummary {
+  id: string;
+  name: string;
+  appSlug: string;
+  methodKey: string;
+  ownership: "company" | "personal";
+  health: string;
+  enabled: boolean;
+  settings: Record<string, unknown>;
+}
+
+/**
+ * `ctx.connections` — connections made with this plugin's own connectors, for
+ * work outside a tool call (reconcile jobs, webhooks).
+ */
+export interface PluginConnectionsClient {
+  /**
+   * List this plugin's connections in a company. Requires
+   * `connectors.provide`. Never includes credentials.
+   */
+  list(input: { companyId: string }): Promise<PluginConnectionSummary[]>;
+  /**
+   * Get a current credential for one company-owned connection of this plugin.
+   * OAuth access tokens are refreshed first; the refresh token never leaves
+   * the host. Personal connections are refused. Requires
+   * `connections.credentials.read`. Each call is audited. Never log the result.
+   */
+  getCredential(input: { companyId: string; connectionId: string }): Promise<ConnectionCredential | null>;
 }
 
 /** Tool run context for a plugin connector tool: `connection` is always present. */
@@ -2419,6 +2455,9 @@ export interface PluginContext {
 
   /** Serve plugin connector tools. Requires `connectors.provide`. */
   connectors: PluginConnectorsClient;
+
+  /** Read this plugin's own connections for background work. */
+  connections: PluginConnectionsClient;
 
   /** Write plugin metrics. Requires `metrics.write`. */
   metrics: PluginMetricsClient;

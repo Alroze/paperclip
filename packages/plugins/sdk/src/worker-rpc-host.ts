@@ -1593,6 +1593,15 @@ export function startWorkerRpcHost(options: WorkerRpcHostOptions): WorkerRpcHost
         },
       },
 
+      connections: {
+        async list(input) {
+          return callHost("connections.list", { companyId: input.companyId });
+        },
+        async getCredential(input) {
+          return callHost("connections.getCredential", { companyId: input.companyId, connectionId: input.connectionId });
+        },
+      },
+
       metrics: {
         async write(name: string, value: number, tags?: Record<string, string>): Promise<void> {
           await callHost("metrics.write", { name, value, tags });
