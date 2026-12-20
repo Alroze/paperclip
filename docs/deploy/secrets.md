@@ -569,6 +569,35 @@ Paperclip secrets. Bootstrap material belongs in infrastructure IAM/workload
 identity, the process environment, an AWS profile, or the orchestrator secret
 store.
 
+## Moving Secrets Between Vaults
+
+A board user can move Paperclip-managed secrets from one vault to another, for example from the built-in `local_encrypted` vault to a Bitwarden or AWS vault, or back. Use **Move to vault...** on a secret, or **Move secrets to a vault** in the Secrets page menu to move several at once. Through the API:
+
+```
+POST /api/companies/:companyId/secrets/move-to-vault
+{ "secretIds": ["..."], "targetProvider": "bitwarden_secrets_manager",
+  "targetProviderConfigId": "<vault id>", "sourceCleanup": "keep" }
+```
+
+The CLI equivalent is `paperclipai secrets move <secretId...> --provider <provider> --vault-id <id> --cleanup keep|delete`.
+
+What stays the same: the secret id, key, name, description, and every binding that points at it (agent environment, projects, plugin secret references, connection credentials, user-secret declarations). Nothing that references the secret needs editing.
+
+What changes: the value is read in server memory, written to the destination through the provider's normal create path (a Bitwarden vault applies its ownership note and needs a `projectId`; AWS applies its tags), and then the secret switches provider, vault and external reference in one database transaction. The switch is guarded by the secret's latest version, so a concurrent rotation aborts the move. If the switch fails after the destination copy exists, that copy is deleted again and the secret is left untouched.
+
+| Source | Eligible | Destination copy | Old copy |
+| --- | --- | --- | --- |
+| `local_encrypted` managed | yes | created | encrypted material of old versions is destroyed |
+| AWS managed | yes | created | kept by default, deleted with `sourceCleanup: "delete"` |
+| Bitwarden managed | yes | created | kept by default, deleted with `sourceCleanup: "delete"` |
+| Linked (external reference) | no, refused | none | not touched |
+
+Destinations are any active vault of a provider that can store Paperclip-managed values, plus the built-in vault. A Bitwarden vault without a `projectId` is link-only and is refused. Moving a secret into the vault it already lives in is skipped.
+
+Version history does not carry across providers. Earlier version rows stay as metadata (marked destroyed, with no value), and the destination holds a single new current version. A secret with a binding pinned to a specific version is skipped, because that version no longer exists after the move.
+
+A request accepts up to 100 secrets. Each is processed independently and reported as `moved`, `skipped` or `failed` with a safe reason. A failure to delete the old remote copy does not undo the move; it is returned as a warning and logged. Each result is recorded in the activity log without any value. A secret moved into a vault with sync enabled is managed by Paperclip, so the sync does not import it again.
+
 ## Migrating Inline Secrets
 
 If you have existing agents with inline API keys in their config, migrate them to encrypted secret refs:

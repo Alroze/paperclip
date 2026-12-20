@@ -145,6 +145,7 @@ import {
 } from "./secrets/secret-origin";
 import { HowSecretsWork, ManagedSecretGroup, SecretProvidedBy, SecretUsedBy } from "./secrets/secret-list-parts";
 import { ImportFromVaultDialog } from "./secrets/ImportFromVaultDialog";
+import { MoveToVaultDialog } from "./secrets/MoveToVaultDialog";
 import { MyUserSecretsTab } from "./secrets/MyUserSecretsTab";
 import { ProposalsTab } from "./secrets/ProposalsTab";
 import { SecretPathName } from "./secrets/SecretPathName";
@@ -803,6 +804,8 @@ export function Secrets() {
   );
   const [createOpen, setCreateOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
+  const [moveOpen, setMoveOpen] = useState(false);
+  const [moveInitialSecretId, setMoveInitialSecretId] = useState<string | null>(null);
   const [importInitialVaultId, setImportInitialVaultId] = useState<string | null>(null);
   const [secretValueProvider, setSecretValueProvider] = useState<SecretValueProvider>("company");
   const [createMode, setCreateMode] = useState<CreateMode>("managed");
@@ -1742,6 +1745,11 @@ export function Secrets() {
     setVaultDialogOpen(true);
   }
 
+  function openMoveToVault(secretId: string | null) {
+    setMoveInitialSecretId(secretId);
+    setMoveOpen(true);
+  }
+
   function openImportFromVault(config?: CompanySecretProviderConfig | null) {
     setImportInitialVaultId(config?.id ?? null);
     setImportOpen(true);
@@ -1853,6 +1861,11 @@ export function Secrets() {
                 <RefreshCw className="h-4 w-4" />
                 {rotateActionLabel(row.secret)}
               </DropdownMenuItem>
+              {row.secret.managedMode === "paperclip_managed" && row.secret.status === "active" ? (
+                <DropdownMenuItem onSelect={() => openMoveToVault(row.secret.id)}>
+                  <Cloud className="h-4 w-4" /> Move to vault…
+                </DropdownMenuItem>
+              ) : null}
               <DropdownMenuSeparator />
               <DropdownMenuItem
                 disabled={statusMutation.isPending}
@@ -2292,6 +2305,9 @@ export function Secrets() {
                 <DropdownMenuItem onSelect={() => openImportFromVault()} data-testid="import-from-vault-button">
                   <Cloud className="h-4 w-4" /> Import from a vault
                 </DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => openMoveToVault(null)} data-testid="move-to-vault-button">
+                  <Cloud className="h-4 w-4" /> Move secrets to a vault
+                </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
             <Button data-toolbar-primary onClick={openCreateSecret} size="sm">
@@ -2658,6 +2674,11 @@ export function Secrets() {
                       <DropdownMenuItem onSelect={copyDetailLink}>
                         <Link2 className="h-4 w-4" /> Copy link
                       </DropdownMenuItem>
+                      {selectedSecret.managedMode === "paperclip_managed" && selectedSecret.status === "active" ? (
+                        <DropdownMenuItem onSelect={() => openMoveToVault(selectedSecret.id)}>
+                          <Cloud className="h-4 w-4" /> Move to vault…
+                        </DropdownMenuItem>
+                      ) : null}
                       <DropdownMenuSeparator />
                       <DropdownMenuItem
                         disabled={statusMutation.isPending}
@@ -2864,6 +2885,22 @@ export function Secrets() {
           ) : null}
         </SheetContent>
       </Sheet>
+
+      {selectedCompanyId && (
+        <MoveToVaultDialog
+          open={moveOpen}
+          onOpenChange={setMoveOpen}
+          companyId={selectedCompanyId}
+          secrets={secrets}
+          initialSecretId={moveInitialSecretId}
+          providerConfigs={providerConfigs}
+          providers={providersQuery.data ?? []}
+          onMoved={() => {
+            void secretsQuery.refetch();
+            void providerConfigsQuery.refetch();
+          }}
+        />
+      )}
 
       {selectedCompanyId && (
         <ImportFromVaultDialog
