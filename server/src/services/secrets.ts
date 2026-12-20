@@ -12,6 +12,7 @@ import {
 } from "./user-secret-coverage.js";
 import { and, desc, eq, inArray, isNull, like, ne, notInArray, notLike, or, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
+import { DELIVERY_QUEUES, notifyDeliveryWork } from "./delivery-work-notifications.js";
 import {
   agents,
   companies,
@@ -1185,6 +1186,10 @@ function setBoundedLruEntry<V>(map: Map<string, V>, key: string, value: V, maxEn
 }
 
 const secretServiceCache = new WeakMap<object, ReturnType<typeof createSecretService>>();
+
+function vaultSyncEnabled(config: Record<string, unknown> | null | undefined) {
+  return (config?.sync as { enabled?: unknown } | undefined)?.enabled === true;
+}
 
 export function secretService(db: Db | DbTransaction) {
   if (db && typeof db === "object") {
@@ -4877,6 +4882,7 @@ function createSecretService(db: Db | DbTransaction) {
       }
       const normalizedConfig = validateProviderConfigPayload(input.provider, input.config ?? {});
       return db.transaction(async (tx) => {
+        if (vaultSyncEnabled(normalizedConfig)) await notifyDeliveryWork(tx, DELIVERY_QUEUES.secretVaultSync);
         if (input.isDefault) {
           await tx
             .update(companySecretProviderConfigs)
@@ -4928,8 +4934,12 @@ function createSecretService(db: Db | DbTransaction) {
       const normalizedConfig =
         patch.config === undefined
           ? existing.config
-          : validateProviderConfigPayload(provider, patch.config);
+          : {
+              ...validateProviderConfigPayload(provider, patch.config),
+              ...(existing.config?.syncState ? { syncState: existing.config.syncState } : {}),
+            };
       return db.transaction(async (tx) => {
+        if (vaultSyncEnabled(normalizedConfig)) await notifyDeliveryWork(tx, DELIVERY_QUEUES.secretVaultSync);
         if (patch.isDefault) {
           await tx
             .update(companySecretProviderConfigs)

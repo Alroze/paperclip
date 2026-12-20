@@ -200,6 +200,7 @@ type ProviderVaultForm = {
   status: SecretProviderConfigStatus;
   isDefault: boolean;
   backupReminderAcknowledged: boolean;
+  syncEnabled: boolean;
   region: string;
   organizationId: string;
   namespace: string;
@@ -253,6 +254,7 @@ function emptyProviderVaultForm(provider: SecretProvider = "local_encrypted"): P
     status: defaultProviderVaultStatus(provider),
     isDefault: false,
     backupReminderAcknowledged: false,
+    syncEnabled: false,
     region: "",
     organizationId: "",
     namespace: "",
@@ -308,6 +310,7 @@ function providerVaultFormFromConfig(config: CompanySecretProviderConfig): Provi
     isDefault: config.isDefault,
     backupReminderAcknowledged:
       Boolean((config.config as Record<string, unknown> | undefined)?.backupReminderAcknowledged),
+    syncEnabled: Boolean(((config.config as Record<string, unknown> | undefined)?.sync as { enabled?: unknown } | undefined)?.enabled),
     region: providerConfigValue(config.config, "region"),
     organizationId: providerConfigValue(config.config, "organizationId"),
     namespace: providerConfigValue(config.config, "namespace"),
@@ -693,12 +696,14 @@ function buildProviderVaultConfig(form: ProviderVaultForm): Record<string, unkno
         kmsKeyId: compact(form.kmsKeyId),
         ownerTag: compact(form.ownerTag),
         environmentTag: compact(form.environmentTag),
+        sync: { enabled: form.syncEnabled },
       };
     case "bitwarden_secrets_manager":
       return {
         organizationId: form.organizationId.trim(),
         region: form.region.trim().toUpperCase() || null,
         projectId: compact(form.projectId),
+        sync: { enabled: form.syncEnabled },
       };
     case "gcp_secret_manager":
       return {
@@ -3401,6 +3406,23 @@ export function Secrets() {
                 </span>
               </label>
             )}
+            {vaultForm.provider === "aws_secrets_manager" || vaultForm.provider === "bitwarden_secrets_manager" ? (
+              <label className="flex items-start gap-2.5 text-sm">
+                <Checkbox
+                  className="mt-0.5"
+                  checked={vaultForm.syncEnabled}
+                  onCheckedChange={(checked) =>
+                    setVaultForm((current) => ({ ...current, syncEnabled: checked === true }))
+                  }
+                />
+                <span className="flex flex-col gap-0.5">
+                  <span>Keep in sync</span>
+                  <span className="text-xs text-muted-foreground">
+                    Every few minutes, link new secrets from this vault and archive linked ones removed from it.
+                  </span>
+                </span>
+              </label>
+            ) : null}
             {vaultForm.provider === "aws_secrets_manager" ? (
               <div className="flex flex-col gap-4">
                 <button
@@ -4033,6 +4055,7 @@ function ProviderVaultCard({
         ) : (
           <p className="text-xs text-muted-foreground">Not checked yet</p>
         )}
+        <VaultSyncStatus config={config} />
       </div>
       {secretCount !== null ? (
         <span className="shrink-0 pt-0.5 text-sm tabular-nums text-muted-foreground">
@@ -4090,6 +4113,31 @@ function ProviderVaultCard({
         </DropdownMenuContent>
       </DropdownMenu>
     </li>
+  );
+}
+
+function VaultSyncStatus({ config }: { config: CompanySecretProviderConfig }) {
+  const raw = config.config as Record<string, unknown> | undefined;
+  if (!raw || !(raw.sync as { enabled?: unknown } | undefined)?.enabled) return null;
+  const state = raw.syncState as
+    | { lastAttemptAt?: string; lastError?: string | null; imported?: number; renamed?: number; archived?: number; conflicts?: number }
+    | undefined;
+  if (!state?.lastAttemptAt) {
+    return <p className="text-xs text-muted-foreground" data-testid="vault-sync-status">Sync on · waiting for the first run</p>;
+  }
+  if (state.lastError) {
+    return (
+      <p className="flex items-center gap-1.5 text-xs text-destructive" data-testid="vault-sync-status">
+        <AlertCircle className="h-3.5 w-3.5" aria-hidden />
+        Sync failed {formatRelative(state.lastAttemptAt)}: {state.lastError}
+      </p>
+    );
+  }
+  return (
+    <p className="text-xs text-muted-foreground" data-testid="vault-sync-status">
+      Synced {formatRelative(state.lastAttemptAt)} · {state.imported ?? 0} linked · {state.renamed ?? 0} renamed ·{" "}
+      {state.archived ?? 0} archived · {state.conflicts ?? 0} skipped
+    </p>
   );
 }
 

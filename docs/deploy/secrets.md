@@ -494,6 +494,33 @@ Paperclip, and archiving a linked secret does not restore its previous value
 (AWS does). Secrets carrying the Paperclip ownership note are shown in import
 lists but cannot be linked as external references.
 
+### Keeping A Vault In Sync
+
+AWS and Bitwarden vaults have a **Keep in sync** setting (off by default; existing
+vaults are unchanged). When on, the server reconciles the vault with Paperclip
+about every five minutes, using the same listing and import rules as
+**Import secrets from it**:
+
+- A secret in the vault that Paperclip does not know yet is linked as an
+  external-reference secret, named after the remote secret. Values are never
+  copied; they keep resolving live.
+- A name or key that already exists in Paperclip is skipped and counted as a
+  conflict; existing secrets are never overwritten or renamed.
+- Secrets created by Paperclip in that vault, and secrets already linked, are
+  never imported again.
+- If a remote secret is renamed, the Paperclip secret's name follows only when
+  sync created it and nobody renamed it in Paperclip since.
+- A synced secret that disappears from the vault is archived only after it is
+  missing from two consecutive complete listings. A failed or incomplete listing
+  never archives anything. Sync never deletes, and it never touches secrets you
+  linked by hand.
+
+The vault row shows the last run time, counts of linked, renamed, archived and
+skipped secrets, and the last error. The work is scheduled on the shared work
+scheduler: with no sync-enabled vault nothing runs. A sync-enabled vault polls
+the external service, so the instance reports local work and will not idle-sleep
+while one is configured.
+
 ### Backup And Restore
 
 Each provider family has a different backup story:
