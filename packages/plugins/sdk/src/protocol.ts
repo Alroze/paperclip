@@ -528,6 +528,28 @@ export interface PluginExternalObjectSourceContext {
   propertyKey: string | null;
 }
 
+export type PluginGitCredentialOperation = "read" | "write";
+
+export interface PluginGitCredentialRequest {
+  companyId: string;
+  providerKey: string;
+  host: string;
+  remoteUrl: string;
+  operation: PluginGitCredentialOperation;
+  projectId: string | null;
+  projectWorkspaceId: string | null;
+  issueId: string | null;
+  agentId: string | null;
+  runId: string | null;
+}
+
+export interface PluginGitCredentialResult {
+  username?: string;
+  token?: string;
+  authorizationHeader?: string;
+  expiresAt?: string | null;
+}
+
 export interface DetectExternalObjectsParams {
   companyId: string;
   urls: PluginExternalObjectUrlCandidate[];
@@ -1471,6 +1493,7 @@ export interface HostToWorkerMethods {
   /** @see PLUGIN_SPEC.md §13.10 */
   executeTool: [params: ExecuteToolParams, result: ToolResult];
   listConnectorTools: [params: ListConnectorToolsParams, result: ListConnectorToolsResult];
+  resolveGitCredential: [params: PluginGitCredentialRequest, result: PluginGitCredentialResult | null];
   detectExternalObjects: [
     params: DetectExternalObjectsParams,
     result: DetectExternalObjectsResult,
@@ -1622,6 +1645,7 @@ export const HOST_TO_WORKER_OPTIONAL_METHODS: readonly HostToWorkerMethodName[] 
   "performAction",
   "executeTool",
   "listConnectorTools",
+  "resolveGitCredential",
   "detectExternalObjects",
   "routeAiConnection",
   "getAiProviderCatalog",
