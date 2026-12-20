@@ -190,6 +190,22 @@ describe("secret validators", () => {
         config: { region: "us-east-1", sync: { enabled: true } },
       }),
     ).not.toThrow();
+    for (const intervalMinutes of [4, 1441, 7.5]) {
+      expect(() =>
+        createSecretProviderConfigSchema.parse({
+          provider: "aws_secrets_manager",
+          displayName: "AWS",
+          config: { region: "us-east-1", sync: { enabled: true, intervalMinutes } },
+        }),
+      ).toThrow();
+    }
+    expect(() =>
+      createSecretProviderConfigSchema.parse({
+        provider: "aws_secrets_manager",
+        displayName: "AWS",
+        config: { region: "us-east-1", sync: { enabled: true, intervalMinutes: 30 } },
+      }),
+    ).not.toThrow();
     expect(() =>
       createSecretProviderConfigSchema.parse({
         provider: "local_encrypted",

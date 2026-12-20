@@ -201,6 +201,7 @@ type ProviderVaultForm = {
   isDefault: boolean;
   backupReminderAcknowledged: boolean;
   syncEnabled: boolean;
+  syncIntervalMinutes: string;
   region: string;
   organizationId: string;
   namespace: string;
@@ -255,6 +256,7 @@ function emptyProviderVaultForm(provider: SecretProvider = "local_encrypted"): P
     isDefault: false,
     backupReminderAcknowledged: false,
     syncEnabled: false,
+    syncIntervalMinutes: "5",
     region: "",
     organizationId: "",
     namespace: "",
@@ -311,6 +313,9 @@ function providerVaultFormFromConfig(config: CompanySecretProviderConfig): Provi
     backupReminderAcknowledged:
       Boolean((config.config as Record<string, unknown> | undefined)?.backupReminderAcknowledged),
     syncEnabled: Boolean(((config.config as Record<string, unknown> | undefined)?.sync as { enabled?: unknown } | undefined)?.enabled),
+    syncIntervalMinutes: String(
+      ((config.config as Record<string, unknown> | undefined)?.sync as { intervalMinutes?: unknown } | undefined)?.intervalMinutes ?? 5,
+    ),
     region: providerConfigValue(config.config, "region"),
     organizationId: providerConfigValue(config.config, "organizationId"),
     namespace: providerConfigValue(config.config, "namespace"),
@@ -683,6 +688,14 @@ function providerVaultLabel(configs: CompanySecretProviderConfig[], id: string |
   return configs.find((config) => config.id === id)?.displayName ?? "Unknown vault";
 }
 
+function buildVaultSyncConfig(form: ProviderVaultForm) {
+  const minutes = Number.parseInt(form.syncIntervalMinutes, 10);
+  return {
+    enabled: form.syncEnabled,
+    intervalMinutes: Number.isFinite(minutes) ? Math.min(Math.max(minutes, 5), 1440) : 5,
+  };
+}
+
 function buildProviderVaultConfig(form: ProviderVaultForm): Record<string, unknown> {
   const compact = (value: string) => value.trim() || null;
   switch (form.provider) {
@@ -696,14 +709,14 @@ function buildProviderVaultConfig(form: ProviderVaultForm): Record<string, unkno
         kmsKeyId: compact(form.kmsKeyId),
         ownerTag: compact(form.ownerTag),
         environmentTag: compact(form.environmentTag),
-        sync: { enabled: form.syncEnabled },
+        sync: buildVaultSyncConfig(form),
       };
     case "bitwarden_secrets_manager":
       return {
         organizationId: form.organizationId.trim(),
         region: form.region.trim().toUpperCase() || null,
         projectId: compact(form.projectId),
-        sync: { enabled: form.syncEnabled },
+        sync: buildVaultSyncConfig(form),
       };
     case "gcp_secret_manager":
       return {
@@ -1623,6 +1636,24 @@ export function Secrets() {
         body: describeError(error).body,
         tone: "error",
       });
+    },
+  });
+
+  const syncVaultMutation = useMutation({
+    mutationFn: (id: string) => secretsApi.syncProviderConfig(id),
+    onSuccess: (state) => {
+      const failed = typeof state.lastError === "string" && state.lastError;
+      pushToast({
+        title: failed ? "Sync failed" : "Vault synced",
+        body: failed
+          ? String(state.lastError)
+          : `${state.imported ?? 0} linked, ${state.renamed ?? 0} renamed, ${state.archived ?? 0} archived, ${state.conflicts ?? 0} skipped`,
+        tone: failed ? "error" : "success",
+      });
+      invalidateAll();
+    },
+    onError: (error) => {
+      pushToast({ title: "Sync failed", body: describeError(error).body, tone: "error" });
     },
   });
 
@@ -2562,6 +2593,7 @@ export function Secrets() {
             onRemove={(config) => setRemoveVaultConfirm(config)}
             onSetDefault={(config) => defaultVaultMutation.mutate(config.id)}
             onHealthCheck={(config) => healthVaultMutation.mutate(config.id)}
+            onSyncNow={(config) => syncVaultMutation.mutate(config.id)}
             onImportSecrets={openImportFromVault}
             pendingActionId={pendingVaultActionId}
           />
@@ -3418,8 +3450,25 @@ export function Secrets() {
                 <span className="flex flex-col gap-0.5">
                   <span>Keep in sync</span>
                   <span className="text-xs text-muted-foreground">
-                    Every few minutes, link new secrets from this vault and archive linked ones removed from it.
+                    Link new secrets from this vault and archive synced ones removed from it.
                   </span>
+                  {vaultForm.syncEnabled ? (
+                    <span className="mt-1.5 flex items-center gap-2 text-xs text-muted-foreground">
+                      Check every
+                      <Input
+                        type="number"
+                        min={5}
+                        max={1440}
+                        className="h-7 w-20"
+                        aria-label="Sync interval in minutes"
+                        value={vaultForm.syncIntervalMinutes}
+                        onChange={(event) =>
+                          setVaultForm((current) => ({ ...current, syncIntervalMinutes: event.target.value }))
+                        }
+                      />
+                      minutes
+                    </span>
+                  ) : null}
                 </span>
               </label>
             ) : null}
@@ -3843,6 +3892,7 @@ export function ProviderVaultsTab({
   onRemove,
   onSetDefault,
   onHealthCheck,
+  onSyncNow,
   onImportSecrets,
   pendingActionId,
   retrying = false,
@@ -3863,6 +3913,7 @@ export function ProviderVaultsTab({
   onRemove: (config: CompanySecretProviderConfig) => void;
   onSetDefault: (config: CompanySecretProviderConfig) => void;
   onHealthCheck: (config: CompanySecretProviderConfig) => void;
+  onSyncNow: (config: CompanySecretProviderConfig) => void;
   onImportSecrets: (config: CompanySecretProviderConfig) => void;
   pendingActionId: string | null;
 }) {
@@ -3960,6 +4011,7 @@ export function ProviderVaultsTab({
             onRemove={() => onRemove(config)}
             onSetDefault={() => onSetDefault(config)}
             onHealthCheck={() => onHealthCheck(config)}
+            onSyncNow={() => onSyncNow(config)}
             onImportSecrets={() => onImportSecrets(config)}
           />
         ))}
@@ -3980,6 +4032,7 @@ function ProviderVaultCard({
   onRemove,
   onSetDefault,
   onHealthCheck,
+  onSyncNow,
   onImportSecrets,
 }: {
   config: CompanySecretProviderConfig;
@@ -3994,6 +4047,7 @@ function ProviderVaultCard({
   onRemove: () => void;
   onSetDefault: () => void;
   onHealthCheck: () => void;
+  onSyncNow?: () => void;
   onImportSecrets: () => void;
 }) {
   const blockReason = getProviderConfigBlockReason(config);
@@ -4081,6 +4135,12 @@ function ProviderVaultCard({
           <DropdownMenuItem onSelect={onHealthCheck}>
             <RefreshCw className="h-4 w-4" /> Check connection
           </DropdownMenuItem>
+          {onSyncNow && (config.config as Record<string, unknown> | undefined)?.sync &&
+          ((config.config as Record<string, unknown>).sync as { enabled?: unknown }).enabled ? (
+            <DropdownMenuItem onSelect={onSyncNow} disabled={Boolean(blockReason)} data-testid={`provider-vault-sync-now-${config.id}`}>
+              <RefreshCw className="h-4 w-4" /> Sync now
+            </DropdownMenuItem>
+          ) : null}
           {config.provider === "aws_secrets_manager" || config.provider === "bitwarden_secrets_manager" ? (
             <DropdownMenuItem
               onSelect={onImportSecrets}
