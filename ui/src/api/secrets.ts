@@ -4,6 +4,7 @@ import type {
   CompanySecretProviderConfig,
   SecretProviderConfigDiscoveryPreviewResult,
   RemoteSecretImportPreviewResult,
+  MoveSecretsToVaultResult,
   RemoteSecretImportResult,
   SecretAccessEvent,
   SecretManagedMode,
@@ -245,6 +246,15 @@ export const secretsApi = {
       `/companies/${companyId}/secrets/remote-import/preview`,
       data,
     ),
+  moveToVault: (
+    companyId: string,
+    data: {
+      secretIds: string[];
+      targetProvider: SecretProvider;
+      targetProviderConfigId: string | null;
+      sourceCleanup: "delete" | "keep";
+    },
+  ) => api.post<MoveSecretsToVaultResult>(`/companies/${companyId}/secrets/move-to-vault`, data),
   remoteImport: (companyId: string, data: RemoteImportInput) =>
     api.post<RemoteSecretImportResult>(`/companies/${companyId}/secrets/remote-import`, data),
 
