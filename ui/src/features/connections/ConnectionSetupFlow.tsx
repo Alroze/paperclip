@@ -102,6 +102,8 @@ import { RadioCardGroup } from "@/components/ui/radio-card";
 import { toolsApi } from "@/api/tools";
 import { agentsApi } from "@/api/agents";
 import { appCopyFor, credentialFieldLabel } from "@/lib/app-gallery-copy";
+import { CredentialFieldInput } from "./CredentialFieldInput";
+import { splitCredentialInputs } from "./credentialInputs";
 import { JsonSchemaForm, getDefaultValues, validateJsonSchemaForm, type JsonSchemaNode } from "@/components/JsonSchemaForm";
 import { partitionCredentialAgents } from "./credential-access-badges";
 import { AgentIdentityChipContent, agentIdentityChipClass } from "@/components/agents/AgentIdentityChip";
@@ -1844,7 +1846,13 @@ function StandardConnectionSetupFlow({
           ...(connectionMethodKey ? { connectionMethodKey } : {}),
           name: connectionName,
           credentialSource,
-          ...(credentialSource === "paperclip_vault" ? { credentialValues: credentials } : {}),
+          ...(credentialSource === "paperclip_vault" ? (() => {
+            const split = splitCredentialInputs(credentials);
+            return {
+              credentialValues: split.credentialValues,
+              ...(Object.keys(split.credentialSecretIds).length > 0 ? { credentialSecretIds: split.credentialSecretIds } : {}),
+            };
+          })() : {}),
           ...(selectedMethod?.settingsSchema ? { settings: pluginSettings } : {}),
           ...(credentialSource === "vercel_connect"
             ? { vercelConnect: { connector: vercelConnector.trim() } }
@@ -4589,14 +4597,13 @@ function KeyStep({
               <label className="text-sm font-medium text-foreground">
                 {credentialFieldLabel(entry.name, field.label, fields.length)}
               </label>
-              <Input
-                type={field.type === "text" && field.secret === false ? "text" : "password"}
-                aria-label={credentialFieldLabel(entry.name, field.label, fields.length)}
-                autoComplete="off"
+              <CredentialFieldInput
+                label={credentialFieldLabel(entry.name, field.label, fields.length)}
+                visible={field.type === "text" && field.secret === false}
                 value={values[field.configPath] ?? ""}
-                onChange={(e) => onChange({ ...values, [field.configPath]: e.target.value })}
+                onChange={(next) => onChange({ ...values, [field.configPath]: next })}
                 placeholder={field.type === "text" && field.secret === false ? field.placeholder : "••••••••••••••••"}
-                className="mt-2 h-11 font-mono"
+                allowPick
               />
               {field.helperMd && <p className="mt-2 text-xs text-muted-foreground">
                 {field.helperMd}

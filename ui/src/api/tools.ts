@@ -501,9 +501,14 @@ export const toolsApi = {
     api.get<{ deletion: ToolConnectionContentDeletion | null }>(`/tool-connections/${connectionId}/stored-content/deletion`),
   checkConnectionHealth: (connectionId: string) =>
     api.post<ToolConnectionHealthCheckResult>(`/tool-connections/${connectionId}/health-check`, {}),
-  reconnectConnection: (connectionId: string, credentialValues: Record<string, string>) =>
+  reconnectConnection: (
+    connectionId: string,
+    credentialValues: Record<string, string>,
+    extra: { credentialSecretIds?: Record<string, string>; settings?: Record<string, unknown> } = {},
+  ) =>
     api.post<ToolConnectionHealthCheckResult>(`/tool-connections/${connectionId}/reconnect`, {
       credentialValues,
+      ...extra,
     }),
   refreshCatalog: (connectionId: string) =>
     api.post<ToolCatalogRefreshResult>(`/tool-connections/${connectionId}/catalog/refresh`, {}),
