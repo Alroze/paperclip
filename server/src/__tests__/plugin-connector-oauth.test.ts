@@ -8,6 +8,7 @@ import {
   activityLog, agents, companies, companyMemberships, connectionGrants, createDb, heartbeatRuns, issues, plugins, toolConnections,
 } from "@paperclipai/db";
 import { pluginAppSlug, pluginManifestV1Schema, type PaperclipPluginManifestV1 } from "@paperclipai/shared";
+import { secretService } from "../services/secrets.js";
 import { toolAccessService } from "../services/tool-access.js";
 import { createToolGatewayService } from "../services/tool-gateway.js";
 import { setPluginConnectorWorkers } from "../services/plugin-connector-runtime.js";
@@ -41,7 +42,7 @@ function manifestFor(pluginKey: string) {
           { key: "author_token", label: "Author token", type: "password", required: false, secret: true, placeholder: "token" },
           { key: "reviewer_token", label: "Reviewer token", type: "password", required: false, secret: true, placeholder: "token" },
         ],
-        settingsSchema: { type: "object", properties: {}, additionalProperties: false },
+        settingsSchema: { type: "object", properties: { team: { type: "string", title: "Team" } }, additionalProperties: false },
         tools: { kind: "static", list: [
           { name: "list_boards", displayName: "List boards", description: "List boards.", risk: "read", parametersSchema: { type: "object" } },
         ] },
@@ -251,5 +252,66 @@ const support = await getEmbeddedPostgresTestSupport();
       enabledCatalogEntryIds: connected.catalog.map(entry => entry.id), askFirstCatalogEntryIds: [], access: { agentIds: [] } }, actor);
     const credential = await getPluginConnectionCredential(db, { id: f.pluginRow.id, key: PLUGIN_KEY }, { companyId: f.company.id, connectionId: connected.connectionId });
     expect(credential).toMatchObject({ kind: "api_key", value: "reviewer-secret", values: { reviewer_token: "reviewer-secret" } });
+  });
+
+  async function connectRoles(f: Awaited<ReturnType<typeof setup>>, extra: Record<string, unknown> = {}) {
+    const connected = await f.service.connectGalleryApp(f.company.id, {
+      galleryKey: SLUG, connectionMethodKey: "roles", settings: { team: "alpha" },
+      credentialValues: { "credentials.author_token": "author-secret" }, ...extra,
+    } as never, actor);
+    await f.service.finishGalleryAppConnection(f.company.id, connected.connectionId, {
+      enabledCatalogEntryIds: connected.catalog.map(entry => entry.id), askFirstCatalogEntryIds: [], access: { agentIds: [] } }, actor);
+    return connected;
+  }
+  const readCredential = (f: Awaited<ReturnType<typeof setup>>, connectionId: string) =>
+    getPluginConnectionCredential(db, { id: f.pluginRow.id, key: PLUGIN_KEY }, { companyId: f.company.id, connectionId });
+
+  it("edits settings and replaces one credential while keeping the others", async () => {
+    const f = await setup();
+    const connected = await connectRoles(f, { credentialValues: { "credentials.author_token": "author-secret", "credentials.reviewer_token": "reviewer-secret" } });
+    await f.service.reconnectGalleryApp(connected.connectionId, f.company.id, {
+      credentialValues: { "credentials.reviewer_token": "reviewer-new" }, settings: { team: "beta" },
+    }, actor);
+    const [row] = await db.select().from(toolConnections).where(eq(toolConnections.id, connected.connectionId));
+    expect(row!.config.settings).toEqual({ team: "beta" });
+    expect(await readCredential(f, connected.connectionId)).toMatchObject({ kind: "api_key", values: { author_token: "author-secret", reviewer_token: "reviewer-new" } });
+  });
+
+  it("changes only the settings when no credential is given, and rejects invalid settings", async () => {
+    const f = await setup();
+    const connected = await connectRoles(f);
+    await f.service.reconnectGalleryApp(connected.connectionId, f.company.id, { credentialValues: {}, settings: { team: "gamma" } }, actor);
+    const [row] = await db.select().from(toolConnections).where(eq(toolConnections.id, connected.connectionId));
+    expect(row!.config.settings).toEqual({ team: "gamma" });
+    expect(await readCredential(f, connected.connectionId)).toMatchObject({ values: { author_token: "author-secret" } });
+    await expect(f.service.reconnectGalleryApp(connected.connectionId, f.company.id, { credentialValues: {}, settings: { team: 5, extra: true } }, actor))
+      .rejects.toMatchObject({ status: 422 });
+    await expect(f.service.reconnectGalleryApp(connected.connectionId, f.company.id, { credentialValues: {} }, actor))
+      .rejects.toMatchObject({ status: 400 });
+  });
+
+  it("uses an existing company secret for a credential field on connect and on edit", async () => {
+    const f = await setup();
+    const vault = secretService(db);
+    const picked = await vault.create(f.company.id, { name: "Shared author token", key: `shared-${randomUUID()}`, provider: "local_encrypted", value: "picked-author" }, { userId: actor.actorId });
+    const connected = await connectRoles(f, { credentialValues: {}, credentialSecretIds: { "credentials.author_token": picked.id } });
+    expect(await readCredential(f, connected.connectionId)).toMatchObject({ kind: "api_key", values: { author_token: "picked-author" } });
+    const other = await vault.create(f.company.id, { name: "Reviewer token", key: `reviewer-${randomUUID()}`, provider: "local_encrypted", value: "picked-reviewer" }, { userId: actor.actorId });
+    await f.service.reconnectGalleryApp(connected.connectionId, f.company.id, { credentialValues: {}, credentialSecretIds: { "credentials.reviewer_token": other.id } }, actor);
+    expect(await readCredential(f, connected.connectionId)).toMatchObject({ values: { author_token: "picked-author", reviewer_token: "picked-reviewer" } });
+    const [row] = await db.select().from(toolConnections).where(eq(toolConnections.id, connected.connectionId));
+    expect(row!.credentialSecretRefs.find(ref => ref.configPath === "credentials.author_token")?.secretId).toBe(picked.id);
+  });
+
+  it("refuses a secret from another company or a made-up id", async () => {
+    const f = await setup();
+    const [otherCompany] = await db.insert(companies).values({ name: "Other", issuePrefix: `OT${randomUUID().slice(0, 6)}` }).returning();
+    const foreign = await secretService(db).create(otherCompany.id, { name: "Foreign", key: `foreign-${randomUUID()}`, provider: "local_encrypted", value: "foreign" }, { userId: actor.actorId });
+    await expect(f.service.connectGalleryApp(f.company.id, {
+      galleryKey: SLUG, connectionMethodKey: "roles", settings: {}, credentialSecretIds: { "credentials.author_token": foreign.id },
+    } as never, actor)).rejects.toMatchObject({ status: 400 });
+    await expect(f.service.connectGalleryApp(f.company.id, {
+      galleryKey: SLUG, connectionMethodKey: "roles", settings: {}, credentialSecretIds: { "credentials.author_token": randomUUID() },
+    } as never, actor)).rejects.toMatchObject({ status: 400 });
   });
 });

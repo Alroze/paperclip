@@ -1,5 +1,6 @@
 import { uiStyle } from "@/lib/ui-refresh";
 import { connectionRemovalToast, GOOGLE_CONTENT_DELETION_NOTICE } from "@/features/connections/googleAccessRemoval";
+import { EditConnectionDialog, editableConnectionMethod } from "@/features/connections/EditConnectionDialog";
 import { AGGREGATOR_NAMES, aggregatorManagementUrl, isAppAggregator, type AggregatorAppSnapshot, type AggregatorAppsResponse } from "@paperclipai/shared/aggregator-apps";
 import type { CatalogSource } from "./CatalogSourceFilters";
 import { ConnectorsToolbar } from "./ConnectorsToolbar";
@@ -1774,6 +1775,7 @@ function ConnectionAccountRow({
   onConfigureExecutor?: () => void;
   setupEnabled?: boolean;
 }) {
+  const [editOpen, setEditOpen] = useState(false);
   const state = connectionState(connection);
   const actionHref = accountActionHref(row, connection);
   const accountName = connectionDisplayNameForOwner(
@@ -1802,11 +1804,19 @@ function ConnectionAccountRow({
               : "Finish setup"}
           </Button>
         ) : state.kind === "draft" ? null : (
+          <>
+          {editableConnectionMethod(connection) ? (
+            <Button type="button" size="sm" variant="outline" aria-label={`Edit ${accountName}`} onClick={() => setEditOpen(true)}>
+              Edit
+            </Button>
+          ) : null}
           <Button type="button" size="sm" variant="ghost" className="text-muted-foreground" aria-label={`${accountName} settings`} onClick={() => onNavigate(`/apps/${connection.id}/permissions`)}>
             Settings
             <ChevronRight aria-hidden />
           </Button>
+          </>
         )}
+        {editOpen ? <EditConnectionDialog connection={connection} open={editOpen} onOpenChange={setEditOpen} /> : null}
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <Button
