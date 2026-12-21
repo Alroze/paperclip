@@ -2004,6 +2004,13 @@ export function toolAccessService(
   }
 
   /** Per-connection settings of a plugin-served method, validated by its schema. */
+  async function assertPickableCompanySecret(companyId: string, secretId: string) {
+    const secret = await secrets.getById(secretId);
+    if (!secret || secret.companyId !== companyId || secret.scope !== "company" || secret.status !== "active") {
+      throw badRequest("Choose an active company secret", { code: "credential_secret_unavailable" });
+    }
+  }
+
   function pluginConnectionSettings(method: ConnectionMethodDef, settings: Record<string, unknown>): Record<string, unknown> {
     if (!method.settingsSchema) {
       if (Object.keys(settings).length > 0) throw badRequest("This connector has no settings");
@@ -2889,6 +2896,29 @@ export function toolAccessService(
             : linkCredentialFields({ ...Object.fromEntries(retainedCredentialSecretRefs.filter((ref) => ref.configPath.startsWith("headers.") || ref.configPath === "credentials.authorization").map((ref) => [ref.configPath, "retained"])), ...credentialValues });
       for (const field of credentialFields) {
         const value = credentialValues[field.configPath];
+        const pickedSecretId = value ? undefined : input.credentialSecretIds?.[field.configPath];
+        if (pickedSecretId) {
+          if (credentialPolicy === "per_user") throw badRequest("Personal connections cannot reference an existing company secret");
+          await assertPickableCompanySecret(companyId, pickedSecretId);
+          credentialSecretRefs.push({
+            secretId: pickedSecretId,
+            versionSelector: "latest",
+            configPath: field.configPath,
+            required: field.required ?? true,
+            label: field.label,
+          });
+          if (field.placement === "header" && field.key) {
+            credentialRefs.push({
+              name: field.configPath,
+              secretId: pickedSecretId,
+              version: "latest",
+              placement: "header",
+              key: field.key,
+              prefix: field.prefix ?? null,
+            });
+          }
+          continue;
+        }
         const retainedSecretRef = retainedCredentialSecretRefs.find(
           (ref) => ref.configPath === field.configPath,
         );
@@ -4277,7 +4307,7 @@ export function toolAccessService(
   async function reconnectGalleryApp(
     connectionId: string,
     companyId: string,
-    input: { credentialValues: Record<string, string> },
+    input: { credentialValues: Record<string, string>; credentialSecretIds?: Record<string, string>; settings?: Record<string, unknown> },
     actor?: ActorInfo,
   ): Promise<ToolConnectionHealthCheckResult> {
     await actor?.managementContext?.reauthorize();
@@ -4332,12 +4362,30 @@ export function toolAccessService(
           },
         ];
 
-    const providedFields = credentialFields.filter(
+    const typedFields = credentialFields.filter(
       (field) =>
         (input.credentialValues[field.configPath]?.trim().length ?? 0) > 0,
     );
-    if (providedFields.length === 0)
-      throw badRequest("Enter a replacement credential to reconnect this app");
+    const pickedFields = credentialFields.filter(
+      (field) =>
+        !typedFields.includes(field) && Boolean(input.credentialSecretIds?.[field.configPath]),
+    );
+    const providedFields = [...typedFields, ...pickedFields];
+    const pluginMethod = galleryEntry && connection.transport === "plugin"
+      ? connectionMethodForConnection(galleryEntry, connection)
+      : null;
+    const nextSettings = input.settings !== undefined && pluginMethod
+      ? pluginConnectionSettings(pluginMethod, input.settings)
+      : null;
+    if (input.settings !== undefined && !pluginMethod) {
+      throw badRequest("This connection has no editable settings");
+    }
+    if (providedFields.length === 0 && !nextSettings)
+      throw badRequest("Enter a replacement credential or change a setting to update this connection");
+    for (const field of pickedFields) {
+      if (connection.credentialPolicy === "per_user") throw badRequest("Personal connections cannot reference an existing company secret");
+      await assertPickableCompanySecret(companyId, input.credentialSecretIds![field.configPath]!);
+    }
 
     const personalIdentity = await fixedPersonalIdentityForReconnect(
       connection,
@@ -4373,7 +4421,8 @@ export function toolAccessService(
         .for("update");
       await lockConnectionAddress(tx, connection);
       for (const field of providedFields) {
-        const value = input.credentialValues[field.configPath]!.trim();
+        const pickedSecretId = pickedFields.includes(field) ? input.credentialSecretIds![field.configPath]! : null;
+        const value = pickedSecretId ? "" : input.credentialValues[field.configPath]!.trim();
         if (field.placement === "url" && !remoteUrlCredentialMatchesPublicUrl(String(connection.config.url ?? ""), value)) {
           throw badRequest("The replacement server URL must use the same endpoint as this connection.", {
             code: "mcp_remote_url_credential_mismatch",
@@ -4382,11 +4431,13 @@ export function toolAccessService(
         const existing = credentialSecretRefs.find(
           (ref) => ref.configPath === field.configPath,
         );
-        const { secret } = await writeConnectionCredential(tx, {
-          companyId, connectionName: connection.name, configPath: field.configPath,
-          label: field.label, value, ownerUserId: personalIdentity?.subjectUserId,
-          existingRef: existing, actor: actorForSecret(actor),
-        });
+        const secret = pickedSecretId
+          ? { id: pickedSecretId }
+          : (await writeConnectionCredential(tx, {
+            companyId, connectionName: connection.name, configPath: field.configPath,
+            label: field.label, value, ownerUserId: personalIdentity?.subjectUserId,
+            existingRef: existing, actor: actorForSecret(actor),
+          })).secret;
         const nextRef = { secretId: secret.id, versionSelector: "latest" as const,
           configPath: field.configPath, required: field.required ?? true, label: field.label };
         const refIndex = credentialSecretRefs.findIndex((ref) => ref.configPath === field.configPath);
@@ -4447,6 +4498,7 @@ export function toolAccessService(
       const [nextConnection] = await tx
         .update(toolConnections)
         .set({
+          ...(nextSettings ? { config: { ...connection.config, settings: nextSettings } } : {}),
           credentialRefs,
           // Personal and agent reconnects rotate that identity's grant. The
           // connection-level organization slot stays exactly as it was.
@@ -4458,6 +4510,16 @@ export function toolAccessService(
         })
         .where(eq(toolConnections.id, connection.id))
         .returning();
+      if (!grantIdentity) {
+        await tx
+          .update(connectionGrants)
+          .set({ credentialSecretRefs, updatedAt })
+          .where(and(
+            eq(connectionGrants.companyId, companyId),
+            eq(connectionGrants.connectionId, connection.id),
+            eq(connectionGrants.kind, "organization"),
+          ));
+      }
       await syncConnectionCredentialBindings(tx, nextConnection,
         grantIdentity ? credentialSecretRefs : []);
       return nextConnection;

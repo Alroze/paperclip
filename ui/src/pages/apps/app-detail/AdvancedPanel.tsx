@@ -30,6 +30,7 @@ import { RevokeGrantDialog } from "./IdentitiesSection";
 import { GOOGLE_CONTENT_DELETION_NOTICE } from "@/features/connections/googleAccessRemoval";
 import { oauthStartFailureMessage } from "@/features/connections/oauthFailureMessages";
 import { describeError } from "@/api/errors";
+import { EditConnectionDialog, editableConnectionMethod } from "@/features/connections/EditConnectionDialog";
 import { useGoogleWorkspaceServiceGate } from "@/features/connections/GoogleWorkspaceServices";
 
 export function AdvancedPanel({
@@ -84,6 +85,7 @@ export function AdvancedPanel({
           </Button>
         </div>
       ) : null}
+      <EditConnectionSection connection={connection} />
       <DangerZone
         appName={appName}
         connection={connection}
@@ -103,6 +105,25 @@ export function AdvancedPanel({
         onReconnectIdentity={onReconnectIdentity}
         onRevokeIdentity={onRevokeIdentity}
       />
+    </div>
+  );
+}
+
+function EditConnectionSection({ connection }: { connection: ToolConnection }) {
+  const [open, setOpen] = useState(false);
+  if (!editableConnectionMethod(connection)) return null;
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-3 py-1">
+      <div className="min-w-0">
+        <p className="text-sm font-medium text-foreground">Edit connection</p>
+        <p className="text-xs text-muted-foreground">
+          Change this connection's settings or replace individual credentials. Stored values are never shown.
+        </p>
+      </div>
+      <Button size="sm" variant="outline" onClick={() => setOpen(true)}>
+        Edit
+      </Button>
+      {open ? <EditConnectionDialog connection={connection} open={open} onOpenChange={setOpen} /> : null}
     </div>
   );
 }
