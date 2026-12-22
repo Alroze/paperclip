@@ -1017,6 +1017,32 @@ describe.skipIf(!support.supported && !process.env.PAPERCLIP_TEST_DATABASE_URL)(
     expect(run.error).toBe("Database query failed");
   });
 
+  it("counts a run as succeeded when the adapter stopped leftover processes after a successful result", async () => {
+    const f = await fixture();
+    await f.completion.completeRun({ ...f.input, adapterResult: { ...f.input.adapterResult, exitCode: 143, signal: null, errorMessage: null,
+      resultJson: { subtype: "success", is_error: false, unmanagedBackgroundTask: { kind: "terminal_result_cleanup", stopped: true,
+        stopReason: "unmanaged_background_task_stopped", reason: "unmanaged background task stopped; no durable live path",
+        terminalResultSeen: true, signal: "SIGTERM", forceKilled: false } } } });
+    expect(await read(f.run.id)).toMatchObject({ status: "succeeded", errorCode: null, error: null });
+  });
+
+  it("still fails a cleaned-up run that had to be force-killed", async () => {
+    const f = await fixture();
+    await f.completion.completeRun({ ...f.input, adapterResult: { ...f.input.adapterResult, exitCode: 137, signal: null, errorMessage: null,
+      resultJson: { unmanagedBackgroundTask: { kind: "terminal_result_cleanup", stopped: true, stopReason: "unmanaged_background_task_stopped",
+        reason: "unmanaged background task stopped; no durable live path", terminalResultSeen: true, signal: "SIGKILL", forceKilled: true } } } });
+    expect(await read(f.run.id)).toMatchObject({ status: "failed", errorCode: "adapter_failed" });
+  });
+
+  it("still fails a cleaned-up run whose adapter reported an error", async () => {
+    const f = await fixture();
+    await f.completion.completeRun({ ...f.input, adapterResult: { ...f.input.adapterResult, exitCode: 143, signal: null,
+      errorMessage: "Claude exited with code 143",
+      resultJson: { unmanagedBackgroundTask: { kind: "terminal_result_cleanup", stopped: true, stopReason: "unmanaged_background_task_stopped",
+        reason: "unmanaged background task stopped; no durable live path", terminalResultSeen: true, signal: "SIGTERM", forceKilled: false } } } });
+    expect(await read(f.run.id)).toMatchObject({ status: "failed" });
+  });
+
   it("records no failure cause when the failure already has a named code", async () => {
     const f = await fixture();
     await f.completion.completeRun({ ...f.input, adapterResult: { ...f.input.adapterResult, exitCode: 1, errorCode: "provider_quota", errorMessage: "quota" } });
