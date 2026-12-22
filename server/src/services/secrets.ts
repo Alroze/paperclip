@@ -1076,6 +1076,7 @@ const RUNTIME_TARGETS_CHANGED = new Error("Secret runtime targets changed during
 const SECRET_READ_CACHE_TTL_MS = 15_000;
 const MAX_SECRET_VERSION_CACHE_ENTRIES = 512;
 const MAX_SECRET_BINDING_CACHE_ENTRIES = 1024;
+const MAX_SECRET_BY_NAME_CACHE_ENTRIES = 1024;
 const SECRET_READ_CACHE_MUTATION_TABLES = new Set<unknown>([
   companySecrets,
   companySecretVersions,
@@ -1098,10 +1099,25 @@ type CachedSecretBindingEntry = {
   peerEpoch: number;
 };
 
+type CachedSecretByNameEntry = {
+  companyId: string;
+  secret: typeof companySecrets.$inferSelect | null;
+  expiresAtMs: number;
+  peerEpoch: number;
+};
+
+type InFlightSecretByNameEntry = {
+  promise: Promise<typeof companySecrets.$inferSelect | null>;
+  version: number;
+  peerEpoch: number;
+};
+
 type SecretReadCacheState = {
   version: number;
   secretVersions: Map<string, CachedSecretVersionEntry>;
   bindings: Map<string, CachedSecretBindingEntry>;
+  byName: Map<string, CachedSecretByNameEntry>;
+  byNameInFlight: Map<string, InFlightSecretByNameEntry>;
 };
 
 let globalSecretReadCachePeerEpoch = 0;
@@ -1138,6 +1154,8 @@ function invalidateSecretReadCacheState(cache: SecretReadCacheState, companyId?:
   if (!companyId) {
     cache.secretVersions.clear();
     cache.bindings.clear();
+    cache.byName.clear();
+    cache.byNameInFlight.clear();
     return;
   }
   for (const [key, entry] of cache.secretVersions) {
@@ -1145,6 +1163,13 @@ function invalidateSecretReadCacheState(cache: SecretReadCacheState, companyId?:
   }
   for (const [key, entry] of cache.bindings) {
     if (entry.companyId === companyId) cache.bindings.delete(key);
+  }
+  for (const [key, entry] of cache.byName) {
+    if (entry.companyId === companyId) cache.byName.delete(key);
+  }
+  const companyPrefix = `${companyId}:`;
+  for (const key of cache.byNameInFlight.keys()) {
+    if (key.startsWith(companyPrefix)) cache.byNameInFlight.delete(key);
   }
 }
 
@@ -1158,6 +1183,8 @@ function getSecretReadCache(db: Db | DbTransaction): SecretReadCacheState | null
       version: 0,
       secretVersions: new Map(),
       bindings: new Map(),
+      byName: new Map(),
+      byNameInFlight: new Map(),
     };
     secretReadCaches.set(db, cache);
     const cacheRef = cache;
@@ -1232,7 +1259,7 @@ function createSecretService(db: Db | DbTransaction) {
     return secret ?? null;
   }
 
-  async function getByName(companyId: string, name: string) {
+  async function getByNameUncached(companyId: string, name: string) {
     return db
       .select()
       .from(companySecrets)
@@ -1244,6 +1271,60 @@ function createSecretService(db: Db | DbTransaction) {
         ne(companySecrets.status, "deleted"),
       ))
       .then((rows) => rows[0] ?? null);
+  }
+
+  async function getByName(companyId: string, name: string) {
+    if (!readCache) {
+      return getByNameUncached(companyId, name);
+    }
+    const cacheKey = `${companyId}:${name}`;
+    const nowMs = Date.now();
+    const cached = readCache.byName.get(cacheKey);
+    if (cached) {
+      if (cached.peerEpoch === globalSecretReadCachePeerEpoch && cached.expiresAtMs > nowMs) {
+        readCache.byName.delete(cacheKey);
+        readCache.byName.set(cacheKey, cached);
+        return cached.secret ? { ...cached.secret } : null;
+      }
+      readCache.byName.delete(cacheKey);
+    }
+    const readVersion = readCache.version;
+    const readPeerEpoch = globalSecretReadCachePeerEpoch;
+    const inFlight = readCache.byNameInFlight.get(cacheKey);
+    if (inFlight) {
+      if (inFlight.version === readVersion && inFlight.peerEpoch === readPeerEpoch) {
+        const resolved = await inFlight.promise;
+        return resolved ? { ...resolved } : null;
+      }
+      readCache.byNameInFlight.delete(cacheKey);
+    }
+    let flightEntry: InFlightSecretByNameEntry;
+    const pending = getByNameUncached(companyId, name)
+      .then((row) => {
+        if (readCache.version === readVersion && globalSecretReadCachePeerEpoch === readPeerEpoch) {
+          setBoundedLruEntry(
+            readCache.byName,
+            cacheKey,
+            {
+              companyId,
+              secret: row ? { ...row } : null,
+              expiresAtMs: Date.now() + SECRET_READ_CACHE_TTL_MS,
+              peerEpoch: readPeerEpoch,
+            },
+            MAX_SECRET_BY_NAME_CACHE_ENTRIES,
+          );
+        }
+        return row;
+      })
+      .finally(() => {
+        if (readCache.byNameInFlight.get(cacheKey) === flightEntry) {
+          readCache.byNameInFlight.delete(cacheKey);
+        }
+      });
+    flightEntry = { promise: pending, version: readVersion, peerEpoch: readPeerEpoch };
+    readCache.byNameInFlight.set(cacheKey, flightEntry);
+    const resolved = await pending;
+    return resolved ? { ...resolved } : null;
   }
 
   async function getByKey(companyId: string, key: string) {
@@ -1874,12 +1955,35 @@ function createSecretService(db: Db | DbTransaction) {
     let secret: typeof companySecrets.$inferSelect | null;
     let joinedVersion: typeof companySecretVersions.$inferSelect | null = null;
     let joinedVersionLoaded = false;
+    let prefetchedBindingResult: PromiseSettledResult<typeof companySecretBindings.$inferSelect | null> | null = null;
+    const shouldPrefetchBinding = Boolean(
+      !preloaded?.bindingLoaded
+      && bindingContext?.configPath
+      && !preloaded?.secretLoaded
+      && !(preloaded?.secret && normalizeUuidKey(preloaded.secret.id) === normalizeUuidKey(secretId)),
+    );
     if (preloaded?.secretLoaded) {
       secret = preloaded.secret && normalizeUuidKey(preloaded.secret.id) === normalizeUuidKey(secretId)
         ? preloaded.secret
         : null;
     } else if (preloaded?.secret && normalizeUuidKey(preloaded.secret.id) === normalizeUuidKey(secretId)) {
       secret = preloaded.secret;
+    } else if (shouldPrefetchBinding) {
+      const [loadedResult, bindingResult] = await Promise.allSettled([
+        getSecretWithVersion(secretId, version),
+        getBinding({
+          companyId,
+          secretId,
+          consumerType: bindingContext!.consumerType,
+          consumerId: bindingContext!.consumerId,
+          configPath: bindingContext!.configPath!,
+        }),
+      ]);
+      if (loadedResult.status === "rejected") throw loadedResult.reason;
+      secret = loadedResult.value?.secret ?? null;
+      joinedVersion = loadedResult.value?.version ?? null;
+      joinedVersionLoaded = true;
+      prefetchedBindingResult = bindingResult;
     } else {
       const loaded = await getSecretWithVersion(secretId, version);
       secret = loaded?.secret ?? null;
@@ -1915,11 +2019,18 @@ function createSecretService(db: Db | DbTransaction) {
       }
       const trustPreloaded = secret.provider === "local_encrypted" && !secret.providerConfigId;
       await assertNoContextFreeConnectionTokenRead(companyId, secret, bindingContext, accessContext);
+      let preloadedBindingForCheck: { loaded: boolean; binding: typeof companySecretBindings.$inferSelect | null } | undefined;
+      if (prefetchedBindingResult && normalizeUuidKey(secret.id) === normalizeUuidKey(secretId)) {
+        if (prefetchedBindingResult.status === "rejected") throw prefetchedBindingResult.reason;
+        preloadedBindingForCheck = { loaded: true, binding: prefetchedBindingResult.value };
+      } else if (trustPreloaded && preloaded?.bindingLoaded) {
+        preloadedBindingForCheck = { loaded: true, binding: preloaded.binding ?? null };
+      }
       const binding = await assertBindingContext(
         companyId,
         secret.id,
         bindingContext,
-        trustPreloaded && preloaded?.bindingLoaded ? { loaded: true, binding: preloaded.binding ?? null } : undefined,
+        preloadedBindingForCheck,
       );
       if (!readOnlyEnvironmentInspection) await labelUnlabelledConnectionToken(companyId, secret, accessContext);
       const versionRow = joinedVersionLoaded
@@ -2692,7 +2803,7 @@ function createSecretService(db: Db | DbTransaction) {
     },
     actor?: { userId?: string | null; agentId?: string | null },
   ) {
-    const existing = await getByName(companyId, input.name);
+    const existing = await getByNameUncached(companyId, input.name);
     if (existing) throw conflict(`Secret already exists: ${input.name}`);
     const key = normalizeSecretKey(input.key);
     if (!key) throw unprocessable("Secret key is required");
@@ -2822,7 +2933,7 @@ function createSecretService(db: Db | DbTransaction) {
     instanceOwner?: InstanceSecretOwner,
     systemPurpose?: SecretSystemPurpose,
   ) {
-    const existing = instanceOwner ? null : await getByName(companyId, input.name);
+    const existing = instanceOwner ? null : await getByNameUncached(companyId, input.name);
     if (existing) throw conflict(`Secret already exists: ${input.name}`);
     const key = normalizeSecretKey(input.key ?? input.name);
     if (!key) throw unprocessable("Secret key is required");
@@ -3493,7 +3604,7 @@ function createSecretService(db: Db | DbTransaction) {
     if (secret.status === "deleted") throw notFound("Secret not found");
 
     if (patch.name && patch.name !== secret.name) {
-      const duplicate = await getByName(secret.companyId, patch.name);
+      const duplicate = await getByNameUncached(secret.companyId, patch.name);
       if (duplicate && duplicate.id !== secret.id) {
         throw conflict(`Secret already exists: ${patch.name}`);
       }

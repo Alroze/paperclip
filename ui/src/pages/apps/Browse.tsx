@@ -71,6 +71,7 @@ import { useCompany } from "@/context/CompanyContext";
 import { useBreadcrumbs } from "@/context/BreadcrumbContext";
 import { useToast } from "@/context/ToastContext";
 import { queryKeys } from "@/lib/queryKeys";
+import { toolApplicationsQuery, toolConnectionsQuery } from "@/lib/tools-queries";
 import { useConnectivity } from "@/lib/connectivity";
 import { usePageContentReady } from "@/hooks/usePageContentReady";
 import { describeError } from "@/api/errors";
@@ -141,6 +142,7 @@ import {
   aggregatorAppsSyncQueryOptions,
   aggregatorLastCompletedAtMs,
   seedAggregatorAppsCache,
+  shouldAutoSyncAggregatorApps,
 } from "./aggregator-apps-query";
 import { ANALYTICS_MASK_CLASS } from "@/lib/analytics/privacy";
 import { cn } from "@/lib/utils";
@@ -586,16 +588,12 @@ export function Browse({ renderAccountDetails = (connection) => connection.conne
     staleTime: BROWSE_QUERY_STALE_TIME_MS,
   });
   const applicationsQuery = useQuery({
-    queryKey: queryKeys.tools.applications(selectedCompanyId ?? "__none__"),
-    queryFn: () => toolsApi.listApplications(selectedCompanyId!),
+    ...toolApplicationsQuery(selectedCompanyId ?? "__none__"),
     enabled: !!selectedCompanyId,
-    staleTime: BROWSE_QUERY_STALE_TIME_MS,
   });
   const connectionsQuery = useQuery({
-    queryKey: queryKeys.tools.connections(selectedCompanyId ?? "__none__"),
-    queryFn: () => toolsApi.listConnections(selectedCompanyId!),
+    ...toolConnectionsQuery(selectedCompanyId ?? "__none__"),
     enabled: !!selectedCompanyId,
-    staleTime: BROWSE_QUERY_STALE_TIME_MS,
   });
   const aiDefaults = useAiConnectionDefaults(selectedCompanyId, { userId: viewingUserId, settled: identitySettled },
     connectionsQuery.data?.connections.some(connection => connection.connectionPurpose === "ai" && !aiConnectionRouterPluginKey(connection)) ?? false);
@@ -653,8 +651,7 @@ export function Browse({ renderAccountDetails = (connection) => connection.conne
         && isAggregatorGatewayRelevantToPlugin(connection, pluginKey, openRowSlug, openEntryName)
         && identitySettled
         && accountQuery?.isSuccess === true
-        && data?.discovery.availability === "available"
-        && data.sync.status !== "syncing";
+        && shouldAutoSyncAggregatorApps(data, { passiveBrowse: !pluginKey });
       return enabled ? (aggregatorLastCompletedAtMs(data) ?? 0) : -1;
     }),
   );
