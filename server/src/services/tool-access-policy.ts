@@ -3210,12 +3210,19 @@ export function toolAccessPolicyService(db: Pick<Db, "select" | "insert" | "upda
     if (idempotencyKey) {
       const existing = await findInvocationByKey(input.companyId, idempotencyKey);
       if (existing) {
-        if (existing.status !== "failed" || !["paperclip_plugin", "paperclip_plugin_connection"].includes(existing.providerType ?? "")
-          || existing.errorCode === "provider_interaction_required") {
+        if (input.request.idempotencyKey && (existing.argumentsHash !== argumentsHash || existing.toolName !== ctx.toolName
+          || existing.actorType !== ctx.actorType || existing.actorId !== ctx.actorId || existing.agentId !== ctx.agentId
+          || existing.runId !== ctx.heartbeatRunId || existing.connectionId !== ctx.connectionId || existing.catalogEntryId !== ctx.catalogEntryId)) {
+          throw conflict("Idempotency key belongs to another request", { reasonCode: "run_tool_idempotency_conflict" });
+        }
+        const retryable = !existing.resultHash && (existing.status === "failed"
+          && ["plugin_tool_refused", "plugin_connector_unavailable", "plugin_worker_unavailable"].includes(existing.errorCode ?? "")
+          || !existing.startedAt && existing.approvalState === "not_required" && ["denied", "rate_limited"].includes(existing.status));
+        if (!retryable || !["paperclip_plugin", "paperclip_plugin_connection"].includes(existing.providerType ?? "")) {
           return { invocation: existing, replayed: true, actionRequest: null };
         }
         await db.update(toolInvocations).set({ idempotencyKey: null }).where(and(
-          eq(toolInvocations.id, existing.id), eq(toolInvocations.status, "failed"),
+          eq(toolInvocations.id, existing.id), eq(toolInvocations.status, existing.status),
           eq(toolInvocations.idempotencyKey, idempotencyKey),
         ));
       }
@@ -3288,7 +3295,9 @@ export function toolAccessPolicyService(db: Pick<Db, "select" | "insert" | "upda
           : "denied";
     const [invocation] = await db.insert(toolInvocations).values({
       companyId: ctx.companyId,
-      idempotencyKey: recordOptions?.claimIdempotencyKey === false ? null : idempotencyKey,
+      idempotencyKey: recordOptions?.claimIdempotencyKey === false
+        || (["paperclip_plugin", "paperclip_plugin_connection"].includes(ctx.providerType ?? "") && ["denied", "rate_limited"].includes(status))
+        ? null : idempotencyKey,
       actorType: ctx.actorType,
       actorId: ctx.actorId,
       agentId: ctx.agentId,

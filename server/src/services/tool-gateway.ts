@@ -1854,7 +1854,7 @@ export function createToolGatewayService(
     const cached = upstreamHandoffs.get(invocation.id);
     if (cached && cached.expires > Date.now()) return cached.pending;
     upstreamHandoffs.delete(invocation.id);
-    const stored = asRecord(invocation.resultSummary?.summary ? storedInvocationResult(invocation) : null);
+    const stored = asRecord(invocation.resultSummary?.summary ? storedInvocationResult(invocation, false) : null);
     const pending = asRecord(stored?.upstreamPending);
     if (!pending || !["approval", "authorization"].includes(String(pending.kind))) return undefined;
     return { ...pending, links: [] } as unknown as ToolUpstreamPending;
@@ -2040,13 +2040,11 @@ export function createToolGatewayService(
       );
     }
     try {
-      const recorded = await policyService.recordInvocation(input, decision, recordOptions);
-      if (recorded.replayed && recorded.invocation.status === "succeeded") storedInvocationResult(recorded.invocation);
-      return recorded;
+      return await policyService.recordInvocation(input, decision, recordOptions);
     } catch (error) {
       const details = error instanceof HttpError ? asRecord(error.details) : null;
-      if (error instanceof HttpError && error.status === 409 && details?.reasonCode === "legacy_tool_idempotency_unverifiable") {
-        throw new ToolGatewayHttpError(error.status, error.message, details.reasonCode, details);
+      if (error instanceof HttpError && error.status === 409 && ["legacy_tool_idempotency_unverifiable", "run_tool_idempotency_conflict"].includes(String(details?.reasonCode))) {
+        throw new ToolGatewayHttpError(error.status, error.message, String(details?.reasonCode), details ?? undefined);
       }
       throw error;
     }
@@ -12389,11 +12387,18 @@ export function createToolGatewayService(
 
   function storedInvocationResult(
     invocation: typeof toolInvocations.$inferSelect,
+    requireSuccess = true,
   ): unknown {
-    const summary = invocation.resultSummary?.summary;
-    if (typeof summary !== "string") {
+    if (requireSuccess && invocation.status !== "succeeded") {
       throw new ToolGatewayHttpError(409,
-        "This tool call was already recorded, but its saved result is unavailable. Reconcile the original outcome before starting a new action.",
+        `This tool call is ${invocation.status}${invocation.errorMessage ? `: ${invocation.errorMessage}` : ""}. Check the provider and reconcile the original outcome before starting a new action.`,
+        invocation.errorCode ?? (invocation.status === "awaiting_approval" ? "approval_required" : "tool_execution_in_progress"),
+        { invocationId: invocation.id, status: invocation.status });
+    }
+    const summary = invocation.resultSummary?.summary;
+    if (typeof summary !== "string" || !summary || invocation.resultSummary?.contentDeletedAt || summary.endsWith("...")) {
+      throw new ToolGatewayHttpError(409,
+        `This tool call was already recorded, but its saved result is unavailable${invocation.resultSummary?.contentDeletedAt ? " because it was deleted" : " or incomplete"}. Reconcile the original outcome before starting a new action.`,
         "stored_result_unavailable", { invocationId: invocation.id });
     }
     try {
@@ -12419,7 +12424,9 @@ export function createToolGatewayService(
     return {
       ...actionRequest,
       resultSummary: invocation?.resultSummary?.summary ?? null,
-      error: invocation?.errorMessage ?? null,
+      error: invocation?.errorCode === "tool_execution_outcome_unknown"
+        ? `${invocation.errorMessage ?? "The external outcome is unknown"}. Check the provider before retrying.`
+        : invocation?.errorMessage ?? null,
     };
   }
 
@@ -12461,7 +12468,7 @@ export function createToolGatewayService(
     expectedInvocationStatus: "awaiting_approval" | "executing";
     error: unknown;
   }) {
-    const reasonCode =
+    let reasonCode =
       (input.error instanceof ToolGatewayHttpError || input.error instanceof ToolContentValidationError)
         ? input.error.reasonCode
         : "tool_execution_failed";
@@ -12475,12 +12482,17 @@ export function createToolGatewayService(
       // consumer's claim, and a pre-dispatch failure cannot overwrite a call
       // that has already entered provider execution or completed successfully.
       const [invocation] = await tx
-        .select({ status: toolInvocations.status })
+        .select({ status: toolInvocations.status, providerType: toolInvocations.providerType })
         .from(toolInvocations)
         .where(eq(toolInvocations.id, input.invocationId))
         .for("update")
         .limit(1);
       if (invocation?.status !== input.expectedInvocationStatus) return false;
+      const pluginInvocation = ["paperclip_plugin", "paperclip_plugin_connection"].includes(invocation.providerType ?? "");
+      if (pluginInvocation && input.expectedInvocationStatus === "executing"
+        && !(input.error instanceof ToolGatewayHttpError) && !(input.error instanceof ToolContentValidationError)) {
+        reasonCode = findPluginWorkerUnavailableError(input.error)?.code ?? "tool_execution_outcome_unknown";
+      }
 
       const [actionRequest] = await tx
         .select({
@@ -12504,7 +12516,7 @@ export function createToolGatewayService(
         .update(toolInvocations)
         .set({
           status: "failed",
-          idempotencyKey: null,
+          idempotencyKey: pluginInvocation && input.expectedInvocationStatus === "executing" ? undefined : null,
           errorCode: reasonCode,
           errorMessage: message,
           completedAt: now,
@@ -12995,7 +13007,7 @@ export function createToolGatewayService(
         throw new ToolGatewayHttpError(
           githubCode ? 403 : 502,
           toolResultErrorMessage(resultRecord, connectedMcpExecution?.failureInstructions),
-          githubCode ?? "tool_execution_failed",
+          githubCode ?? (tool.providerType === "paperclip_plugin_connection" ? "plugin_tool_refused" : "tool_execution_failed"),
           connectedToolErrorDetails(connectedMcpExecution, resultRecord),
         );
       }
@@ -16340,6 +16352,7 @@ export function createToolGatewayService(
         if (recorded.replayed && !retryingSlackRateLimit && !retryingGitHubPublication && !retryingMcpTask) {
           if (gitHubPublicationReplay && !gitHubReplayPolicyAllowed)
             throw new ToolGatewayHttpError(policyErrorStatus(accessDecision), accessDecision.explanation, accessDecision.reasonCode);
+          const result = storedInvocationResult(recorded.invocation);
           await writeAudit({
             session,
             companyId: session.companyId,
@@ -16360,7 +16373,7 @@ export function createToolGatewayService(
             invocationId,
             status: "replayed" as const,
             tool: tool.name,
-            result: storedInvocationResult(recorded.invocation),
+            result,
           };
         }
         if (accessDecision.decision === "require_approval") {
@@ -16532,13 +16545,14 @@ export function createToolGatewayService(
         const completedAt = new Date();
         const validatedMcpResult = connectedMcpExecution || tool.providerType === "paperclip_plugin_connection"
           ? asRecord(resultValidation.value)
+          : tool.providerType === "paperclip_plugin" ? asRecord(asRecord(resultValidation.value)?.result)
           : null;
         if (validatedMcpResult?.error) {
           const githubCode = isGitHubAccessErrorCode(validatedMcpResult.errorCode) ? validatedMcpResult.errorCode : null;
           throw new ToolGatewayHttpError(
             githubCode ? 403 : 502,
             toolResultErrorMessage(validatedMcpResult, connectedMcpExecution?.failureInstructions),
-            githubCode ?? "tool_error",
+            githubCode ?? (["paperclip_plugin", "paperclip_plugin_connection"].includes(tool.providerType) ? "plugin_tool_refused" : "tool_error"),
             { execution: connectedMcpExecution?.execution, ...connectedToolErrorDetails(connectedMcpExecution, validatedMcpResult) },
           );
         }
@@ -16628,9 +16642,6 @@ export function createToolGatewayService(
             execution: connectedMcpExecution?.execution ?? undefined,
           },
         });
-        // After the bookkeeping above: a throw there is caught below, overwrites
-        // the row to failed, and emits — an earlier success emit would make one
-        // execution report both outcomes.
         void emitConnectionInvoked(db, invocationId);
         if (connectedMcpExecution && tool.risk === "read") {
           await recordMcpAppView(db, {
@@ -16668,7 +16679,9 @@ export function createToolGatewayService(
             ? normalizedError.reasonCode
             : normalizedError instanceof ToolGatewayHttpError
               ? normalizedError.reasonCode
-              : "tool_execution_failed";
+              : ["paperclip_plugin", "paperclip_plugin_connection"].includes(tool.providerType)
+                ? findPluginWorkerUnavailableError(normalizedError)?.code ?? "tool_execution_outcome_unknown"
+                : "tool_execution_failed";
         const isRuntimeDeferred =
           status === 429 &&
           (reasonCode === "runtime_capacity_unavailable" ||
@@ -16697,7 +16710,7 @@ export function createToolGatewayService(
             completedAt,
             updatedAt: completedAt,
           })
-          .where(eq(toolInvocations.id, invocationId));
+          .where(and(eq(toolInvocations.id, invocationId), ne(toolInvocations.status, "succeeded")));
         void emitConnectionInvoked(db, invocationId);
         if (input.approvedActionRequestId) {
           const actionRequestId = input.approvedActionRequestId;
@@ -16778,6 +16791,9 @@ export function createToolGatewayService(
           throw new ToolGatewayHttpError(422, message, reasonCode, {
             findings: normalizedError.findings,
           });
+        }
+        if (reasonCode === "tool_execution_outcome_unknown") {
+          throw new ToolGatewayHttpError(status, `${message}. Check the provider before retrying.`, reasonCode);
         }
         throw normalizedError;
       }
@@ -16870,7 +16886,7 @@ export function createToolGatewayService(
       invocationId = recorded.invocation.id;
 
       if (recorded.replayed) {
-        return recorded.invocation.resultSummary;
+        return storedInvocationResult(recorded.invocation);
       }
 
       if (accessDecision.decision === "require_approval") {
@@ -16960,6 +16976,10 @@ export function createToolGatewayService(
           sensitiveMode: "redact",
           promptInjectionMode: "block", classifier: resultClassifier(sessionLike, tool, invocationId, { signal: input.signal }),
         });
+        const pluginResult = asRecord(asRecord(resultValidation.value)?.result);
+        if (pluginResult?.error) {
+          throw new ToolGatewayHttpError(502, toolResultErrorMessage(pluginResult), "plugin_tool_refused");
+        }
         await db
           .update(toolInvocations)
           .set({
@@ -17005,9 +17025,6 @@ export function createToolGatewayService(
             promptInjection: resultValidation.detectorMetadata,
           },
         });
-        // After the bookkeeping above: a throw there is caught below, overwrites
-        // the row to failed, and emits — an earlier success emit would make one
-        // execution report both outcomes.
         void emitConnectionInvoked(db, invocationId);
         return resultValidation.value as typeof result;
       } catch (err) {
@@ -17017,7 +17034,7 @@ export function createToolGatewayService(
             ? err.reasonCode
             : err instanceof ToolGatewayHttpError
               ? err.reasonCode
-              : "tool_execution_failed";
+              : findPluginWorkerUnavailableError(err)?.code ?? "tool_execution_outcome_unknown";
         const message = err instanceof Error ? err.message : String(err);
         await db
           .update(toolInvocations)
@@ -17028,7 +17045,7 @@ export function createToolGatewayService(
             completedAt: new Date(),
             updatedAt: new Date(),
           })
-          .where(eq(toolInvocations.id, invocationId));
+          .where(and(eq(toolInvocations.id, invocationId), ne(toolInvocations.status, "succeeded")));
         void emitConnectionInvoked(db, invocationId);
         await writeToolCallEvent({
           invocationId,
@@ -17069,6 +17086,9 @@ export function createToolGatewayService(
           throw new ToolGatewayHttpError(422, message, reasonCode, {
             findings: err.findings,
           });
+        }
+        if (reasonCode === "tool_execution_outcome_unknown") {
+          throw new ToolGatewayHttpError(status, `${message}. Check the provider before retrying.`, reasonCode);
         }
         throw err;
       }
