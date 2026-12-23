@@ -61,6 +61,10 @@ function isLocalCommand(args) {
   return false;
 }
 const remoteGitCommands = new Set(['clone', 'fetch', 'push', 'ls-remote']);
+function mentionsGithub(value) {
+  if (/github/i.test(value)) return true;
+  try { return /github/i.test(decodeURIComponent(value)); } catch { return true; }
+}
 function remoteHost(value) {
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(value)) {
     try { return { host: new URL(value).hostname.toLowerCase() }; } catch { return { unknown: true }; }
@@ -83,13 +87,19 @@ function targetsOnlyOtherHosts(args, env) {
   const command = args[index];
   if (!remoteGitCommands.has(command) || location.some(value => value === undefined)) return false;
   const rest = args.slice(index + 1);
-  if (rest.some(arg => arg.startsWith('--recurse-submodules') || arg === '--mirror')) return false;
+  const keepsBroker = arg => mentionsGithub(arg) || arg === '-c' || arg.startsWith('--config') || arg.startsWith('--recurse-submodules')
+    || arg === '--recursive' || arg.startsWith('--recursive=') || arg === '--mirror' || arg.startsWith('--repo');
+  if (rest.some(keepsBroker)) return false;
   const probeEnv = { ...env, PATH: originalPath.join(path.delimiter), GIT_TERMINAL_PROMPT: '0' };
   const run = probeArgs => {
     const result = spawnSync(executable, [...location, ...probeArgs], { env: probeEnv, encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] });
     return result.status === 0 && typeof result.stdout === 'string' ? result.stdout : null;
   };
   const candidates = rest.filter(arg => !arg.startsWith('-'));
+  if (command === 'push') {
+    const rewrites = run(['config', '--get-regexp', 'pushinsteadof$']);
+    if (rewrites && /github/i.test(rewrites)) return false;
+  }
   const urls = [];
   if (command !== 'clone') {
     const top = run(['rev-parse', '--show-toplevel']);
@@ -98,8 +108,11 @@ function targetsOnlyOtherHosts(args, env) {
     if (remotes === null) return false;
     for (const name of remotes.split('\n').map(line => line.trim()).filter(Boolean)) {
       candidates.push(name);
-      const pushUrls = run(['config', '--get-all', 'remote.' + name + '.pushurl']);
-      if (pushUrls) urls.push(...pushUrls.split('\n').map(line => line.trim()).filter(Boolean));
+      const pushUrls = run(['remote', 'get-url', '--push', '--all', name]);
+      if (pushUrls === null) return false;
+      urls.push(...pushUrls.split('\n').map(line => line.trim()).filter(Boolean));
+      const rawPushUrls = run(['config', '--get-all', 'remote.' + name + '.pushurl']);
+      if (rawPushUrls) urls.push(...rawPushUrls.split('\n').map(line => line.trim()).filter(Boolean));
     }
   }
   for (const candidate of candidates) {
@@ -109,10 +122,10 @@ function targetsOnlyOtherHosts(args, env) {
   }
   let hosts = 0;
   for (const url of urls) {
-    if (/github/i.test(url)) return false;
+    if (mentionsGithub(url)) return false;
     const target = remoteHost(url);
     if (!target) continue;
-    if (target.unknown) return false;
+    if (target.unknown || mentionsGithub(target.host)) return false;
     hosts += 1;
   }
   return hosts > 0;
