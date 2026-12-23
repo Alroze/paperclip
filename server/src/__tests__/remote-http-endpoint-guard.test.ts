@@ -4,6 +4,7 @@ import {
   guardOptionsForEndpoint,
   parsePrivateNetworkAllowlist,
   privateNetworkAllowlistFromEnv,
+  type RemoteHttpEndpointGuardOptions,
 } from "../services/remote-http-endpoint-guard.js";
 import { readRemoteConnectionFailure } from "../services/remote-connection-failure.js";
 
@@ -127,6 +128,12 @@ describe("remote HTTP endpoint guard", () => {
     }, guardError)).rejects.toMatchObject({ code: "remote_http_private_endpoint" });
   });
 
+  it("matches an expanded IPv6 allowlist entry against the compressed endpoint", async () => {
+    await expect(assertPublicRemoteHttpEndpoint(new URL("http://[0:0:0:0:0:0:0:1]:8000/mcp"), {
+      privateNetworkAllowlist: parsePrivateNetworkAllowlist("[0:0:0:0:0:0:0:1]:8000"),
+    }, guardError)).resolves.toBeUndefined();
+  });
+
   it("keeps link-local addresses denied even when listed", async () => {
     await expect(assertPublicRemoteHttpEndpoint(new URL("http://169.254.169.254/latest"), {
       privateNetworkAllowlist: ["169.254.169.254:80"],
@@ -134,7 +141,7 @@ describe("remote HTTP endpoint guard", () => {
   });
 
   it("widens guard options only for a listed endpoint", () => {
-    const options = { privateNetworkAllowlist: ["127.0.0.1:8000"] };
+    const options: RemoteHttpEndpointGuardOptions = { privateNetworkAllowlist: ["127.0.0.1:8000"] };
     expect(guardOptionsForEndpoint(new URL("http://127.0.0.1:8000/mcp"), options).allowPrivateNetwork).toBe(true);
     expect(guardOptionsForEndpoint(new URL("http://127.0.0.1:9000/mcp"), options)).toBe(options);
   });
@@ -142,6 +149,8 @@ describe("remote HTTP endpoint guard", () => {
   it("parses the allowlist from the environment", () => {
     expect(parsePrivateNetworkAllowlist(" 127.0.0.1:8000, ,Memory.Internal:443 ")).toEqual(["127.0.0.1:8000", "memory.internal:443"]);
     expect(parsePrivateNetworkAllowlist(undefined)).toEqual([]);
+    expect(parsePrivateNetworkAllowlist("[0:0:0:0:0:0:0:1]:8000,[FD00::0001]:443")).toEqual(["[::1]:8000", "[fd00::1]:443"]);
+    expect(parsePrivateNetworkAllowlist("memory.internal,user@memory.internal:8000,memory.internal:8000/mcp")).toEqual([]);
     expect(privateNetworkAllowlistFromEnv({ PAPERCLIP_PRIVATE_MCP_ALLOWED_HOSTS: "127.0.0.1:8000" })).toEqual(["127.0.0.1:8000"]);
     expect(privateNetworkAllowlistFromEnv({})).toEqual([]);
   });

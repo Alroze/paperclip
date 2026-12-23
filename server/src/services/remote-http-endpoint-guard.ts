@@ -17,12 +17,23 @@ export type RemoteHttpEndpointGuardOptions = {
 
 export const PRIVATE_MCP_ALLOWED_HOSTS_ENV = "PAPERCLIP_PRIVATE_MCP_ALLOWED_HOSTS";
 
+function normalizeAllowlistEntry(entry: string): string | null {
+  if (!/:\d+$/.test(entry)) return null;
+  try {
+    const parsed = new URL(`http://${entry}`);
+    if (parsed.username || parsed.password || parsed.pathname !== "/" || parsed.search || parsed.hash) return null;
+    return endpointAllowlistKey(parsed);
+  } catch {
+    return null;
+  }
+}
+
 export function parsePrivateNetworkAllowlist(value: string | null | undefined): string[] {
   if (!value) return [];
   return value
     .split(",")
-    .map((entry) => entry.trim().toLowerCase())
-    .filter((entry) => entry.length > 0);
+    .map((entry) => normalizeAllowlistEntry(entry.trim()))
+    .filter((entry): entry is string => entry !== null);
 }
 
 export function privateNetworkAllowlistFromEnv(env: NodeJS.ProcessEnv = process.env): string[] {
