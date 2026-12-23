@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -494,21 +494,35 @@ function isolatedTestEnv() {
 async function runVitest(args, label, exactFiles = false) {
   console.log(`\n[test:run] ${label}`);
   const isolated = isolatedTestEnv();
-  const { env } = isolated;
-  await new Promise((resolve, reject) => {
-    const command = exactFiles ? process.execPath : "pnpm";
-    const prefix = exactFiles ? [path.join(scriptsDir, "ci/run-selected-vitest.mjs")] : ["exec", "vitest", "run"];
-    const child = spawn(command, [...prefix, ...sourceOnlyVitestArgs, ...vitestRetryArgs(), ...args], {
-      cwd: repoRoot,
-      env: invocationEnv("vitest", env),
-      stdio: "inherit",
+  const { env, testRoot } = isolated;
+  try {
+    await new Promise((resolve, reject) => {
+      const command = exactFiles ? process.execPath : "pnpm";
+      const prefix = exactFiles ? [path.join(scriptsDir, "ci/run-selected-vitest.mjs")] : ["exec", "vitest", "run"];
+      const child = spawn(command, [...prefix, ...sourceOnlyVitestArgs, ...vitestRetryArgs(), ...args], {
+        cwd: repoRoot,
+        env: invocationEnv("vitest", env),
+        stdio: "inherit",
+      });
+      child.once("error", reject);
+      child.once("close", (code, signal) => {
+        if (code === 0) resolve();
+        else reject(new Error(`${label} failed (${signal ?? code})`));
+      });
     });
-    child.once("error", reject);
-    child.once("close", (code, signal) => {
-      if (code === 0) resolve();
-      else reject(new Error(`${label} failed (${signal ?? code})`));
-    });
-  });
+  } finally {
+    removeTestRoot(testRoot);
+  }
+}
+
+// Best effort: a leftover directory must not fail a passing run or replace the
+// error of a failing one.
+function removeTestRoot(testRoot) {
+  try {
+    rmSync(testRoot, { recursive: true, force: true, maxRetries: 3 });
+  } catch (error) {
+    console.warn(`[test:run] could not remove ${testRoot}: ${error.message}`);
+  }
 }
 
 function selectChatSuites(shardIndex = null, shardCount = null) {

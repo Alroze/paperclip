@@ -305,8 +305,9 @@ async function startEmbeddedPostgresWithRetry(
 
 const TEMPLATE_ROOT_DIR_NAME = "paperclip-embedded-postgres-templates";
 // Templates whose key no longer matches are pruned once they have not been
-// used for this long. Every reuse refreshes the template's timestamp.
-const TEMPLATE_PRUNE_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+// used for this long. Every resolve and every copy refreshes the template's
+// timestamp.
+const TEMPLATE_PRUNE_AGE_MS = 24 * 60 * 60 * 1000;
 
 export type EmbeddedPostgresStartMode = "template" | "fresh";
 
@@ -451,11 +452,12 @@ function warnTemplateOnce(topic: string, message: string): void {
 }
 
 // Best-effort removal of templates for other keys that have not been used for
-// a week, plus abandoned build directories. Every reuse refreshes a template's
-// timestamp, so a template that any process resolved in the last week stays.
-// A suite never depends on the template after its copy is made, so pruning
-// can only affect a process that resolved the path and has not copied yet;
-// that process then rebuilds the template instead of failing. Never throws.
+// a day. Every resolve and copy refreshes a template's timestamp, so a template
+// in use stays. A suite never depends on the template after its copy is made.
+// A stale template is renamed aside before it is removed, so a copier never
+// reads a half-deleted one, and the age is checked again after the rename in
+// case a copy began in between. A process whose copy fails because of the
+// rename or removal falls back to a fresh cluster. Never throws.
 function pruneStaleTemplates(rootDir: string, keepDir: string): void {
   let entries: fs.Dirent[];
   try {
@@ -468,8 +470,14 @@ function pruneStaleTemplates(rootDir: string, keepDir: string): void {
     const entryPath = path.join(rootDir, entry.name);
     if (entryPath === keepDir || !entry.isDirectory()) continue;
     try {
-      const age = now - fs.statSync(entryPath).mtimeMs;
-      if (age > TEMPLATE_PRUNE_AGE_MS) fs.rmSync(entryPath, { recursive: true, force: true });
+      if (now - fs.statSync(entryPath).mtimeMs <= TEMPLATE_PRUNE_AGE_MS) continue;
+      const doomedPath = `${entryPath}.prune-${process.pid}`;
+      fs.renameSync(entryPath, doomedPath);
+      if (now - fs.statSync(doomedPath).mtimeMs <= TEMPLATE_PRUNE_AGE_MS) {
+        fs.renameSync(doomedPath, entryPath);
+        continue;
+      }
+      fs.rmSync(doomedPath, { recursive: true, force: true });
     } catch {
       // Another process may be using or removing it; leave it alone.
     }
@@ -575,6 +583,8 @@ async function startEmbeddedPostgresFromTemplateWithRetry(
     const dataDir = path.join(rootDir, "data");
     let created: Awaited<ReturnType<typeof createEmbeddedPostgresTestInstanceAt>> | null = null;
     try {
+      // A process can resolve a template long before it copies it.
+      touchTemplate(templateDir);
       fs.cpSync(templateDir, dataDir, { recursive: true });
       // Postgres refuses a data directory that is group or world accessible.
       fs.chmodSync(dataDir, 0o700);

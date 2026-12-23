@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -414,7 +414,7 @@ test("ensure-workspace-package-links discovers workspace packages and repairs st
   }
 
   const fixtureRoot = mkdtempSync(path.join(os.tmpdir(), "ws-links-fixture-"));
-  const { mkdirSync, symlinkSync, realpathSync } = await import("node:fs");
+  const { symlinkSync, realpathSync } = await import("node:fs");
   try {
     const sharedDir = path.join(fixtureRoot, "packages", "shared");
     const staleDir = path.join(fixtureRoot, "stale-target");
@@ -436,5 +436,68 @@ test("ensure-workspace-package-links discovers workspace packages and repairs st
     );
   } finally {
     rmSync(fixtureRoot, { recursive: true, force: true });
+  }
+});
+
+test("each vitest invocation removes its own temp root, whatever the outcome", { skip: process.platform === "win32" }, () => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), "test-root-cleanup-"));
+  const receipt = path.join(directory, "roots.txt");
+  const preload = path.join(directory, "preload.cjs");
+  // Records the temp roots this run creates (other runs share /tmp) and can make their removal fail.
+  writeFileSync(preload, `const fs = require('node:fs');
+const { mkdtempSync, rmSync } = fs;
+fs.mkdtempSync = (...args) => {
+  const created = mkdtempSync(...args);
+  if (args[0].endsWith('pv-')) fs.appendFileSync(${JSON.stringify(receipt)}, created + '\\n');
+  return created;
+};
+fs.rmSync = (target, options) => {
+  if (process.env.FAKE_RM_FAILS && target.includes('/pv-')) throw new Error('fake removal failure');
+  return rmSync(target, options);
+};
+require('node:module').syncBuiltinESMExports();
+`);
+  const bin = path.join(directory, "bin");
+  const emptyBin = path.join(directory, "empty-bin");
+  mkdirSync(bin);
+  mkdirSync(emptyBin);
+  writeFileSync(path.join(bin, "pnpm"), `#!${process.execPath}\nrequire('node:fs').writeFileSync(require('node:path').join(process.env.TMPDIR, 'leftover'), 'x');\nprocess.exit(Number(process.env.FAKE_EXIT));\n`);
+  chmodSync(path.join(bin, "pnpm"), 0o755);
+  try {
+    const run = (envOverrides) => {
+      rmSync(receipt, { force: true });
+      const result = spawnSync(process.execPath, ["--require", preload, script, "--mode", "general", "--group", "general-workspaces-b"], {
+        cwd: repoRoot,
+        encoding: "utf8",
+        env: workflowEnv({ PATH: bin, FAKE_EXIT: "0", PAPERCLIP_CI_PROFILE: "false", PAPERCLIP_TEST_POSTGRES_SHARED: "0", ...envOverrides }),
+      });
+      const roots = readFileSync(receipt, "utf8").trim().split("\n");
+      assert.equal(roots.length, 1);
+      return { ...result, root: roots[0] };
+    };
+
+    for (const [envOverrides, status, message] of [
+      [{}, 0, null],
+      [{ FAKE_EXIT: "1" }, 1, /failed \(1\)/],
+      [{ PATH: emptyBin }, 1, /spawn pnpm ENOENT/],
+    ]) {
+      const result = run(envOverrides);
+      assert.equal(result.status, status, result.stdout + result.stderr);
+      if (message) assert.match(result.stderr, message);
+      assert.equal(existsSync(result.root), false, `${result.root} was left behind`);
+    }
+
+    for (const [exit, status] of [["0", 0], ["1", 1]]) {
+      const result = run({ FAKE_EXIT: exit, FAKE_RM_FAILS: "1" });
+      try {
+        assert.equal(result.status, status, result.stdout + result.stderr);
+        assert.match(result.stderr, /could not remove .*fake removal failure/);
+        if (status) assert.match(result.stderr, /failed \(1\)/);
+      } finally {
+        rmSync(result.root, { recursive: true, force: true });
+      }
+    }
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
   }
 });
