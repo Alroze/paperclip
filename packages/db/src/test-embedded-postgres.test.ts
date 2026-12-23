@@ -446,6 +446,42 @@ describeWithPostgres("startEmbeddedPostgresTestDatabase template path", () => {
     }
   });
 
+  it("falls back to a fresh cluster when the template is renamed mid-copy", { timeout: EMBEDDED_POSTGRES_TEST_TIMEOUT_MS }, async () => {
+    delete process.env.PAPERCLIP_TEST_POSTGRES_TEMPLATE;
+    const scratch = useScratchTmpdir("paperclip-template-renamed-");
+    const copy = fs.cpSync;
+    try {
+      resetTemplateState();
+      const templateDir = path.join(templateRootDir(), computeEmbeddedPostgresTemplateKey());
+      let renamed = false;
+      // Rename the template from inside the copy, as a concurrent pruner could.
+      // Only a copy with a filter is interrupted: without one, Node can abort
+      // the whole test process instead of throwing.
+      fs.cpSync = (source, destination, options) => {
+        const filter = options?.filter;
+        if (source !== templateDir || !filter) return copy(source, destination, options);
+        copy(source, destination, {
+          ...options,
+          filter: (from, to) => {
+            if (!renamed && from !== templateDir) {
+              renamed = true;
+              fs.renameSync(templateDir, `${templateDir}.gone`);
+            }
+            return filter(from, to);
+          },
+        });
+      };
+
+      const database = await startEmbeddedPostgresTestDatabase("paperclip-template-renamed-copy-");
+      await database.cleanup();
+      expect(renamed).toBe(true);
+      expect(lastStartMode()).toBe("fresh");
+    } finally {
+      fs.cpSync = copy;
+      scratch.restore();
+    }
+  });
+
   it("runs the fresh initdb path when PAPERCLIP_TEST_POSTGRES_TEMPLATE=0", { timeout: EMBEDDED_POSTGRES_TEST_TIMEOUT_MS }, async () => {
     process.env.PAPERCLIP_TEST_POSTGRES_TEMPLATE = "0";
     const database = await startEmbeddedPostgresTestDatabase("paperclip-template-bypass-");

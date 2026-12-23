@@ -585,7 +585,10 @@ async function startEmbeddedPostgresFromTemplateWithRetry(
     try {
       // A process can resolve a template long before it copies it.
       touchTemplate(templateDir);
-      fs.cpSync(templateDir, dataDir, { recursive: true });
+      // The filter selects Node's JavaScript copy path. The native path can
+      // abort the process, past any `catch`, when another process renames the
+      // template mid-copy; this one throws, so the fresh fallback runs.
+      fs.cpSync(templateDir, dataDir, { recursive: true, filter: () => true });
       // Postgres refuses a data directory that is group or world accessible.
       fs.chmodSync(dataDir, 0o700);
       applyPostgresConfigOverrides(dataDir, options);
