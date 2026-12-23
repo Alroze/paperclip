@@ -201,7 +201,7 @@ describe("managed install commands", () => {
 
   it("stages the CLI's bundled dependencies before packing outside the pnpm workspace", async () => {
     const runCommand = createGitCheckoutRunCommand("f".repeat(40));
-    await installGitPayload("Alroze/paperclip", "f".repeat(40), runCommand, resolveInstallStorePaths());
+    await installGitPayload("example/paperclip", "f".repeat(40), runCommand, resolveInstallStorePaths());
     const prepareCall = runCommand.mock.calls.find(([file, args]) =>
       file === process.execPath && args[0]?.endsWith("prepare-bundled-package.mjs") && args[1]?.endsWith(`${path.sep}cli`));
     expect(prepareCall).toBeDefined();
@@ -231,7 +231,7 @@ describe("managed install commands", () => {
       }
       return checkoutRunner(file, args, options);
     });
-    await installGitPayload("Alroze/paperclip", "f".repeat(40), runCommand, resolveInstallStorePaths());
+    await installGitPayload("example/paperclip", "f".repeat(40), runCommand, resolveInstallStorePaths());
   });
 
   it.each([false, true])("runs bundled package prepack before staging its declared files (failure: %s)", async (failPrepack) => {
@@ -270,7 +270,7 @@ describe("managed install commands", () => {
       return checkoutRunner(file, args, options);
     });
     const paths = resolveInstallStorePaths();
-    const installation = installGitPayload("Alroze/paperclip", sha, runCommand, paths);
+    const installation = installGitPayload("example/paperclip", sha, runCommand, paths);
     if (failPrepack) {
       await expect(installation).rejects.toThrow("UI build failed");
       expect(fs.existsSync(payloadPathFor(paths, "git", sha.slice(0, 12)))).toBe(false);
