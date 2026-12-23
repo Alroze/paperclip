@@ -14,7 +14,7 @@ import {
   createToolMcpGatewayTokenSchema,
   updateToolMcpGatewaySchema,
 } from "@paperclipai/shared/validators/tool-access";
-import { assertBoard, assertBoardOrAgent, assertCompanyAccess, getActorInfo } from "./authz.js";
+import { assertBoard, assertBoardOrAgent, assertCompanyAccess, getActorInfo, resolveBoardFormalApprovalAuthority } from "./authz.js";
 import { ToolGatewayHttpError, type ToolGatewayService } from "../services/tool-gateway.js";
 import { isGitHubAccessErrorCode } from "../services/tool-access/github-access-errors.js";
 import { forbidden, HttpError } from "../errors.js";
@@ -710,6 +710,7 @@ export function toolGatewayRoutes(db: Db, toolGateway: ToolGatewayService) {
       }
       assertBoardMutationAccess(req, companyId);
       const actor = getActorInfo(req);
+      const canApproveFormalApproval = resolveBoardFormalApprovalAuthority(req, companyId);
       const actionRequest = await toolGateway.approveActionRequest({
         companyId,
         actionRequestId: req.params.id,
@@ -718,6 +719,7 @@ export function toolGatewayRoutes(db: Db, toolGateway: ToolGatewayService) {
           agentId: actor.agentId,
           userId: req.actor.type === "board" ? req.actor.userId : null,
           ...(isCloudSupportSession(req.actor) ? { supportSession: true } : {}),
+          ...(canApproveFormalApproval !== undefined ? { canApproveFormalApproval } : {}),
         },
       });
       res.json(actionRequest);
@@ -738,6 +740,7 @@ export function toolGatewayRoutes(db: Db, toolGateway: ToolGatewayService) {
       if (body.reason !== undefined && (typeof body.reason !== "string" || body.reason.length > 4000)) { res.status(400).json({ error: "reason must be a string up to 4000 characters" }); return; }
       assertBoardMutationAccess(req, companyId);
       const actor = getActorInfo(req);
+      const canApproveFormalApproval = resolveBoardFormalApprovalAuthority(req, companyId);
       const actionRequest = await toolGateway.declineActionRequest({
         companyId,
         actionRequestId: req.params.id,
@@ -745,6 +748,7 @@ export function toolGatewayRoutes(db: Db, toolGateway: ToolGatewayService) {
         actor: {
           agentId: actor.agentId,
           userId: req.actor.type === "board" ? req.actor.userId : null,
+          ...(canApproveFormalApproval !== undefined ? { canApproveFormalApproval } : {}),
         },
       });
       res.json(actionRequest);
