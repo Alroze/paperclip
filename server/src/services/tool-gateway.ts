@@ -1750,6 +1750,12 @@ function sessionDiscoveryKey(session: ToolGatewaySession): string {
 /** A plugin call that failed before it was sent, with no worker refusal to name. */
 const PLUGIN_CALL_NOT_SENT_CODE = "plugin_call_not_sent";
 
+/** The external write succeeded but post-save bookkeeping (audit, tool-call
+ * event, delivery marking) threw. The row stays `succeeded` so same-run replay
+ * returns the saved result, but the recovery fence treats it as unresolved so
+ * a recovery run does not repeat the write. */
+export const TOOL_EXECUTION_BOOKKEEPING_FAILED_CODE = "tool_execution_bookkeeping_failed";
+
 export function createToolGatewayService(
   db: Db,
   options: {
@@ -12405,7 +12411,7 @@ export function createToolGatewayService(
     invocation: typeof toolInvocations.$inferSelect,
     requireSuccess = true,
   ): unknown {
-    if (requireSuccess && invocation.status !== "succeeded") {
+    if (requireSuccess && invocation.providerType === "paperclip_plugin" && invocation.status !== "succeeded") {
       throw new ToolGatewayHttpError(409,
         invocation.status === "awaiting_approval"
           ? "This tool call has status awaiting_approval. Wait for the approval decision."
@@ -12415,7 +12421,7 @@ export function createToolGatewayService(
         { invocationId: invocation.id, status: invocation.status });
     }
     const summary = invocation.resultSummary?.summary;
-    if (requireSuccess && (typeof summary !== "string" || !summary || invocation.resultSummary?.contentDeletedAt)) {
+    if (requireSuccess && invocation.providerType === "paperclip_plugin" && (typeof summary !== "string" || !summary || invocation.resultSummary?.contentDeletedAt)) {
       throw new ToolGatewayHttpError(409,
         `This tool call was already recorded, but its saved result is unavailable${invocation.resultSummary?.contentDeletedAt ? " because it was deleted" : ""}. Reconcile the original outcome before starting a new action.`,
         "stored_result_unavailable", { invocationId: invocation.id });
@@ -16744,22 +16750,32 @@ export function createToolGatewayService(
           throw normalizedError;
         }
         const completedAt = new Date();
+        const [current] = await db
+          .select({ status: toolInvocations.status })
+          .from(toolInvocations)
+          .where(eq(toolInvocations.id, invocationId))
+          .limit(1);
         await db
           .update(toolInvocations)
           .set({
             status:
-              status === 504
-                ? "timed_out"
-                : status === 429
-                  ? "rate_limited"
-                  : "failed",
-            errorCode: reasonCode,
+              current?.status !== "succeeded"
+                ? status === 504
+                  ? "timed_out"
+                  : status === 429
+                    ? "rate_limited"
+                    : "failed"
+                : "succeeded",
+            errorCode:
+              current?.status !== "succeeded"
+                ? reasonCode
+                : TOOL_EXECUTION_BOOKKEEPING_FAILED_CODE,
             errorMessage: message,
             ...(notSent ? { idempotencyKey: null } : {}),
             completedAt,
             updatedAt: completedAt,
           })
-          .where(and(eq(toolInvocations.id, invocationId), ne(toolInvocations.status, "succeeded")));
+          .where(eq(toolInvocations.id, invocationId));
         void emitConnectionInvoked(db, invocationId);
         if (input.approvedActionRequestId) {
           const actionRequestId = input.approvedActionRequestId;
@@ -17090,17 +17106,33 @@ export function createToolGatewayService(
                 ? findPluginWorkerUnavailableError(err)?.code ?? PLUGIN_CALL_NOT_SENT_CODE
                 : "tool_execution_outcome_unknown";
         const message = err instanceof Error ? err.message : String(err);
+        const completedAt = new Date();
+        const [current] = await db
+          .select({ status: toolInvocations.status })
+          .from(toolInvocations)
+          .where(eq(toolInvocations.id, invocationId))
+          .limit(1);
         await db
           .update(toolInvocations)
           .set({
-            status: status === 504 ? "timed_out" : "failed",
-            errorCode: reasonCode,
+            status:
+              current?.status !== "succeeded"
+                ? status === 504
+                  ? "timed_out"
+                  : status === 429
+                    ? "rate_limited"
+                    : "failed"
+                : "succeeded",
+            errorCode:
+              current?.status !== "succeeded"
+                ? reasonCode
+                : TOOL_EXECUTION_BOOKKEEPING_FAILED_CODE,
             errorMessage: message,
             ...(notSent ? { idempotencyKey: null } : {}),
-            completedAt: new Date(),
-            updatedAt: new Date(),
+            completedAt,
+            updatedAt: completedAt,
           })
-          .where(and(eq(toolInvocations.id, invocationId), ne(toolInvocations.status, "succeeded")));
+          .where(eq(toolInvocations.id, invocationId));
         void emitConnectionInvoked(db, invocationId);
         await writeToolCallEvent({
           invocationId,
