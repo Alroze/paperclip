@@ -3210,7 +3210,7 @@ export function toolAccessPolicyService(db: Pick<Db, "select" | "insert" | "upda
     if (idempotencyKey) {
       const existing = await findInvocationByKey(input.companyId, idempotencyKey);
       if (existing) {
-        if (existing.status !== "failed" || existing.providerType !== "paperclip_plugin_connection"
+        if (existing.status !== "failed" || !["paperclip_plugin", "paperclip_plugin_connection"].includes(existing.providerType ?? "")
           || existing.errorCode === "provider_interaction_required") {
           return { invocation: existing, replayed: true, actionRequest: null };
         }

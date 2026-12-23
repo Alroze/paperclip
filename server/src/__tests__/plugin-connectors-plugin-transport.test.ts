@@ -20,7 +20,7 @@ import { and, eq } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   agents, approvals, companies, companyMemberships, createDb, heartbeatRuns, issues, pluginConnectorLegacyAccess, toolActionRequests,
-  plugins, toolConnectionInstalls, toolConnections, toolInvocations, toolProfileBindings, toolProfileEntries, toolProfiles,
+  plugins, toolConnectionInstalls, toolConnections, toolInvocations, toolPolicies, toolProfileBindings, toolProfileEntries, toolProfiles,
 } from "@paperclipai/db";
 import { pluginAppSlug, pluginManifestV1Schema, type PaperclipPluginManifestV1 } from "@paperclipai/shared";
 import { toolAccessService } from "../services/tool-access.js";
@@ -30,6 +30,8 @@ import { completeLegacyPluginToolAccess } from "../services/plugin-connector-leg
 import type { PluginWorkerManager } from "../services/plugin-worker-manager.js";
 import type { PluginToolDispatcher } from "../services/plugin-tool-dispatcher.js";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
+import { createRunFixture, fakePluginDispatcher } from "./helpers/tool-gateway-service-harness.js";
+import { grantLegacyPluginTools } from "./helpers/legacy-plugin-tools.js";
 
 const actor = { actorType: "user" as const, actorId: "plugin-transport-admin" };
 const PLUGIN_KEY = "example.inspection";
@@ -149,6 +151,33 @@ const support = await getEmbeddedPostgresTestSupport();
     expect(execute).toHaveBeenCalledTimes(2);
     await db.update(toolInvocations).set({ resultSummary: null }).where(eq(toolInvocations.id, retried.invocationId));
     await expect(call()).rejects.toMatchObject({ reasonCode: "stored_result_unavailable", message: expect.stringContaining("saved result is unavailable") });
+    expect(execute).toHaveBeenCalledTimes(2);
+  });
+
+  it("retries a legacy plugin refusal without repeating a successful call or returning a missing result", async () => {
+    const { company, agent, run } = await createRunFixture(db);
+    await grantLegacyPluginTools(db, company.id, "fixture");
+    const dispatcher = fakePluginDispatcher();
+    dispatcher.listToolsForAgent = () => [{ name: "fixture:update_record", displayName: "Update record", description: "Update record",
+      parametersSchema: { type: "object" }, pluginId: "fixture-plugin" }];
+    const result = { pluginId: "fixture-plugin", toolName: "update_record", result: { data: { updated: true } } };
+    const execute = vi.fn().mockResolvedValue(result).mockRejectedValueOnce(new Error("Record was created manually"));
+    dispatcher.executeTool = execute;
+    await db.insert(toolPolicies).values({ companyId: company.id, name: "Allow fixture write", policyType: "allow", selectors: { toolName: "fixture:update_record" } });
+    const gateway = createToolGatewayService(db, { pluginToolDispatcher: dispatcher });
+    const call = () => gateway.executePluginTool({
+      actor: { type: "agent", companyId: company.id, agentId: agent.id, runId: run.id },
+      tool: "fixture:update_record", parameters: { draft: false },
+      runContext: { companyId: company.id, agentId: agent.id, runId: run.id, projectId: "" },
+    });
+    await expect(call()).rejects.toThrow("Record was created manually");
+    const [failed] = await db.select().from(toolInvocations).where(eq(toolInvocations.companyId, company.id));
+    expect(failed).toMatchObject({ providerType: "paperclip_plugin", status: "failed", resultSummary: null, idempotencyKey: expect.any(String) });
+    await expect(call()).resolves.toEqual(result);
+    expect(await call()).not.toBeNull();
+    expect(execute).toHaveBeenCalledTimes(2);
+    await db.update(toolInvocations).set({ resultSummary: null }).where(and(eq(toolInvocations.companyId, company.id), eq(toolInvocations.status, "succeeded")));
+    await expect(call()).rejects.toMatchObject({ reasonCode: "stored_result_unavailable" });
     expect(execute).toHaveBeenCalledTimes(2);
   });
 
