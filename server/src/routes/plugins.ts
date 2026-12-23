@@ -2810,6 +2810,7 @@ export function pluginRoutes(
 
   router.patch("/plugins/:pluginId/jobs/:jobId", async (req, res) => {
     assertInstanceAdmin(req);
+    assertPluginManagementVisible();
     if (!jobDeps) {
       res.status(501).json({ error: "Job scheduling is not enabled" });
       return;
@@ -2852,7 +2853,7 @@ export function pluginRoutes(
           ...(body.schedule !== undefined ? { scheduleOverride: body.schedule.trim() } : {}),
           ...(body.paused !== undefined ? { paused: body.paused } : {}),
         };
-    const updated = await jobDeps.jobStore.applyOverride(job.id, patch, declaration.schedule ?? "");
+    const updated = await jobDeps.jobStore.applyOverride(job.id, patch);
     if (!updated) {
       res.status(404).json({ error: "Job not found" });
       return;

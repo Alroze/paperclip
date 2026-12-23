@@ -15,6 +15,25 @@ describe("validatePluginJobScheduleOverride", () => {
     expect(validatePluginJobScheduleOverride("* * * * *", now)).toMatch(/more often/);
     expect(validatePluginJobScheduleOverride("0,2 3 * * *", now)).toMatch(/more often/);
   });
+
+  it("rejects short gaps that occur late in the day", () => {
+    expect(validatePluginJobScheduleOverride("*/7 0-22/2,23 * * *", now)).toMatch(/more often/);
+  });
+
+  it("rejects short gaps across midnight", () => {
+    expect(validatePluginJobScheduleOverride("0,58 0,23 * * *", now)).toMatch(/more often/);
+    expect(validatePluginJobScheduleOverride("0,55 0,23 * * *", now)).toBeNull();
+  });
+
+  it("checks the midnight wrap only when matching days can be consecutive", () => {
+    expect(validatePluginJobScheduleOverride("0,58 0,23 * * 1", now)).toBeNull();
+    expect(validatePluginJobScheduleOverride("0,58 0,23 * * 1,3,5", now)).toBeNull();
+    expect(validatePluginJobScheduleOverride("0,58 0,23 10,20 * *", now)).toBeNull();
+    expect(validatePluginJobScheduleOverride("0,58 0,23 * * 1,2", now)).toMatch(/more often/);
+    expect(validatePluginJobScheduleOverride("0,58 0,23 * * 6,0", now)).toMatch(/more often/);
+    expect(validatePluginJobScheduleOverride("0,58 0,23 1,31 * *", now)).toMatch(/more often/);
+    expect(validatePluginJobScheduleOverride("*/7 0-22/2,23 * * 1", now)).toMatch(/more often/);
+  });
 });
 
 describe("nextPluginJobRunAt", () => {

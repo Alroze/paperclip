@@ -15,9 +15,10 @@ function formatNextRun(value: PluginJobRecord["nextRunAt"]) {
   return value ? new Date(value).toLocaleString() : "Not scheduled";
 }
 
-function JobRow({ pluginId, job }: { pluginId: string; job: PluginJobRecord }) {
+function JobRow({ pluginId, job, canManage }: { pluginId: string; job: PluginJobRecord; canManage: boolean }) {
   const queryClient = useQueryClient();
-  const [draft, setDraft] = useState(job.schedule);
+  const [edited, setEdited] = useState<string | null>(null);
+  const draft = edited ?? job.schedule;
   const [error, setError] = useState<string | null>(null);
   const overridden = Boolean(job.scheduleOverride);
   const paused = job.status === "paused";
@@ -26,7 +27,7 @@ function JobRow({ pluginId, job }: { pluginId: string; job: PluginJobRecord }) {
       pluginsApi.updateJob(pluginId, job.id, input),
     onSuccess: (updated) => {
       setError(null);
-      if (updated) setDraft(updated.schedule);
+      setEdited(null);
       queryClient.invalidateQueries({ queryKey: queryKeys.plugins.jobs(pluginId) });
     },
     onError: (err) => setError(describeError(err).body),
@@ -41,38 +42,44 @@ function JobRow({ pluginId, job }: { pluginId: string; job: PluginJobRecord }) {
           <Badge variant={paused ? "secondary" : "default"}>{paused ? "Paused" : job.status}</Badge>
         </div>
       </div>
-      <div className="flex flex-wrap items-center gap-2">
-        <Input
-          aria-label={`Cron schedule for ${job.jobKey}`}
-          className="h-8 w-56 font-mono text-xs"
-          value={draft}
-          onChange={(event) => setDraft(event.target.value)}
-        />
-        <Button
-          size="sm"
-          variant="outline"
-          disabled={mutation.isPending || !draft.trim() || draft.trim() === job.schedule}
-          onClick={() => mutation.mutate({ schedule: draft.trim() })}
-        >
-          Save schedule
-        </Button>
-        <Button
-          size="sm"
-          variant="outline"
-          disabled={mutation.isPending}
-          onClick={() => mutation.mutate({ paused: !paused })}
-        >
-          {paused ? "Resume" : "Pause"}
-        </Button>
-        <Button
-          size="sm"
-          variant="ghost"
-          disabled={mutation.isPending || (!overridden && !job.pausedByOperator)}
-          onClick={() => mutation.mutate({ reset: true })}
-        >
-          Reset to default
-        </Button>
-      </div>
+      {canManage ? (
+        <div className="flex flex-wrap items-center gap-2">
+          <Input
+            aria-label={`Cron schedule for ${job.jobKey}`}
+            className="h-8 w-56 font-mono text-base md:text-xs"
+            value={draft}
+            onChange={(event) => setEdited(event.target.value)}
+          />
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={mutation.isPending || !draft.trim() || draft.trim() === job.schedule}
+            onClick={() => mutation.mutate({ schedule: draft.trim() })}
+          >
+            Save schedule
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={mutation.isPending}
+            onClick={() => mutation.mutate({ paused: !paused })}
+          >
+            {paused ? "Resume" : "Pause"}
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={mutation.isPending || (!overridden && !job.pausedByOperator)}
+            onClick={() => mutation.mutate({ reset: true })}
+          >
+            Reset to default
+          </Button>
+        </div>
+      ) : (
+        <p className="text-sm">
+          Schedule: <span className="font-mono">{job.schedule || "none"}</span>
+        </p>
+      )}
       <p className="text-xs text-muted-foreground">
         Default: <span className="font-mono">{job.defaultSchedule || "none"}</span> · Next run: {formatNextRun(job.nextRunAt)}
       </p>
@@ -81,7 +88,7 @@ function JobRow({ pluginId, job }: { pluginId: string; job: PluginJobRecord }) {
   );
 }
 
-export function PluginJobSchedules({ pluginId }: { pluginId: string }) {
+export function PluginJobSchedules({ pluginId, canManage }: { pluginId: string; canManage: boolean }) {
   const jobsQuery = useQuery({
     queryKey: queryKeys.plugins.jobs(pluginId),
     queryFn: () => pluginsApi.listJobs(pluginId),
@@ -102,11 +109,13 @@ export function PluginJobSchedules({ pluginId }: { pluginId: string }) {
           Job schedules
         </CardTitle>
         <CardDescription>
-          Override when this plugin's scheduled jobs run. Overrides persist across plugin upgrades.
+          {canManage
+            ? "Override when this plugin's scheduled jobs run. Overrides persist across plugin upgrades."
+            : "Only instance admins can change when this plugin's scheduled jobs run."}
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-3">
-        {jobsQuery.data ? jobs.map((job) => <JobRow key={`${job.id}:${job.updatedAt}`} pluginId={pluginId} job={job} />) : <QueryPlaceholder size="inline" label="Loading jobs" />}
+        {jobsQuery.data ? jobs.map((job) => <JobRow key={job.id} pluginId={pluginId} job={job} canManage={canManage} />) : <QueryPlaceholder size="inline" label="Loading jobs" />}
       </CardContent>
     </Card>
   );
