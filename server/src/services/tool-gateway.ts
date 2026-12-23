@@ -115,7 +115,11 @@ import { logger } from "../middleware/logger.js";
 import { getAppDefinitionForApplicationKey, isConnectorFeatureEnabled } from "@paperclipai/shared";
 import { connectionSourceSlug, pluginAppSlug } from "@paperclipai/shared";
 import { pluginAppCatalogFor } from "./plugin-app-catalog.js";
-import { findPluginWorkerUnavailableError } from "./plugin-worker-unavailable-error.js";
+import {
+  findPluginWorkerUnavailableError,
+  isPluginCallNotSent,
+  markPluginCallNotSent,
+} from "./plugin-worker-unavailable-error.js";
 import { inferToolRisk } from "./tool-risk-inference.js";
 import { executePluginConnectionTool as executePluginConnectionWorkerTool, pluginCatalogEntryCurrent, pluginConnectionIdentity, pluginConnectionToolTimeoutMs, PLUGIN_CONNECTOR_UNAVAILABLE_CODE } from "./plugin-connector-runtime.js";
 import { requestConfirmationPayloadSchema } from "@paperclipai/shared";
@@ -1742,6 +1746,9 @@ function sessionDiscoveryKey(session: ToolGatewaySession): string {
     session.originatingAgentId ?? "",
   ].join("\0");
 }
+
+/** A plugin call that failed before it was sent, with no worker refusal to name. */
+const PLUGIN_CALL_NOT_SENT_CODE = "plugin_call_not_sent";
 
 export function createToolGatewayService(
   db: Db,
@@ -6855,7 +6862,7 @@ export function createToolGatewayService(
     ));
     const identity = connection ? pluginConnectionIdentity(connection) : null;
     if (!connection || !identity || !tool.upstreamToolName) {
-      throw new ToolGatewayHttpError(404, `Tool "${tool.name}" not found`, "tool_not_found", { tool: tool.name });
+      throw markPluginCallNotSent(new ToolGatewayHttpError(404, `Tool "${tool.name}" not found`, "tool_not_found", { tool: tool.name }));
     }
     const executionTimeoutMs = timeoutMs(
       Number.isFinite(requestedTimeoutMs) ? requestedTimeoutMs : pluginConnectionToolTimeoutMs(connection, tool.upstreamToolName),
@@ -6875,12 +6882,17 @@ export function createToolGatewayService(
     parameters: unknown,
     executionTimeoutMs: number,
   ) {
-    const grant = await resolveConnectionGrant(session, connection);
+    let grant: typeof connectionGrants.$inferSelect;
     let credential: { kind: "api_key"; value: string } | undefined;
-    if (connection.authKind === "api_key") {
-      const ref = grant.credentialSecretRefs.find((candidate) => candidate.configPath.startsWith("credentials."));
-      if (!ref) throw new ToolGatewayHttpError(409, "Reconnect this connection to add its credential.", "grant_credential_missing");
-      credential = { kind: "api_key", value: await resolveGrantSecretValue(session, connection, grant, ref) };
+    try {
+      grant = await resolveConnectionGrant(session, connection);
+      if (connection.authKind === "api_key") {
+        const ref = grant.credentialSecretRefs.find((candidate) => candidate.configPath.startsWith("credentials."));
+        if (!ref) throw new ToolGatewayHttpError(409, "Reconnect this connection to add its credential.", "grant_credential_missing");
+        credential = { kind: "api_key", value: await resolveGrantSecretValue(session, connection, grant, ref) };
+      }
+    } catch (error) {
+      throw markPluginCallNotSent(error);
     }
     let result: Awaited<ReturnType<typeof executePluginConnectionWorkerTool>>;
     try {
@@ -6908,7 +6920,7 @@ export function createToolGatewayService(
     } catch (error) {
       const unavailable = findPluginWorkerUnavailableError(error);
       if (unavailable) {
-        throw new ToolGatewayHttpError(503, unavailable.message, PLUGIN_CONNECTOR_UNAVAILABLE_CODE, { retryable: true });
+        throw markPluginCallNotSent(new ToolGatewayHttpError(503, unavailable.message, PLUGIN_CONNECTOR_UNAVAILABLE_CODE, { retryable: true }));
       }
       throw error;
     }
@@ -12385,21 +12397,40 @@ export function createToolGatewayService(
     );
   }
 
+  function withAdvice(message: string, advice: string) {
+    return `${message.replace(/\.+$/, "")}. ${advice}`;
+  }
+
   function storedInvocationResult(
     invocation: typeof toolInvocations.$inferSelect,
     requireSuccess = true,
   ): unknown {
     if (requireSuccess && invocation.status !== "succeeded") {
       throw new ToolGatewayHttpError(409,
-        `This tool call is ${invocation.status}${invocation.errorMessage ? `: ${invocation.errorMessage}` : ""}. Check the provider and reconcile the original outcome before starting a new action.`,
+        invocation.status === "awaiting_approval"
+          ? "This tool call has status awaiting_approval. Wait for the approval decision."
+          : withAdvice(`This tool call was already recorded with status ${invocation.status}${invocation.errorMessage ? `: ${invocation.errorMessage}` : ""}`,
+            "Check the provider and reconcile the original outcome before starting a new action."),
         invocation.errorCode ?? (invocation.status === "awaiting_approval" ? "approval_required" : "tool_execution_in_progress"),
         { invocationId: invocation.id, status: invocation.status });
     }
     const summary = invocation.resultSummary?.summary;
-    if (typeof summary !== "string" || !summary || invocation.resultSummary?.contentDeletedAt || summary.endsWith("...")) {
+    if (requireSuccess && (typeof summary !== "string" || !summary || invocation.resultSummary?.contentDeletedAt)) {
       throw new ToolGatewayHttpError(409,
-        `This tool call was already recorded, but its saved result is unavailable${invocation.resultSummary?.contentDeletedAt ? " because it was deleted" : " or incomplete"}. Reconcile the original outcome before starting a new action.`,
+        `This tool call was already recorded, but its saved result is unavailable${invocation.resultSummary?.contentDeletedAt ? " because it was deleted" : ""}. Reconcile the original outcome before starting a new action.`,
         "stored_result_unavailable", { invocationId: invocation.id });
+    }
+    if (typeof summary !== "string") return null;
+    // Saved results are cut at a fixed length. A complete one is serialized
+    // JSON, so it never ends this way.
+    if (requireSuccess && summary.endsWith("...")) {
+      const partial = {
+        truncated: true,
+        content: `[Truncated: only the start of this saved result is available. The call was not run again.]\n${summary}`,
+      };
+      if (invocation.providerType !== "paperclip_plugin") return partial;
+      const [pluginId, ...toolName] = invocation.toolName.split(":");
+      return { pluginId, toolName: toolName.join(":"), result: partial };
     }
     try {
       return JSON.parse(summary);
@@ -12425,7 +12456,7 @@ export function createToolGatewayService(
       ...actionRequest,
       resultSummary: invocation?.resultSummary?.summary ?? null,
       error: invocation?.errorCode === "tool_execution_outcome_unknown"
-        ? `${invocation.errorMessage ?? "The external outcome is unknown"}. Check the provider before retrying.`
+        ? withAdvice(invocation.errorMessage ?? "The external outcome is unknown", "Check the provider before retrying.")
         : invocation?.errorMessage ?? null,
     };
   }
@@ -12467,6 +12498,8 @@ export function createToolGatewayService(
     claimUpdatedAt: Date;
     expectedInvocationStatus: "awaiting_approval" | "executing";
     error: unknown;
+    /** The provider call is proven never to have been sent. */
+    notSent?: boolean;
   }) {
     let reasonCode =
       (input.error instanceof ToolGatewayHttpError || input.error instanceof ToolContentValidationError)
@@ -12491,7 +12524,9 @@ export function createToolGatewayService(
       const pluginInvocation = ["paperclip_plugin", "paperclip_plugin_connection"].includes(invocation.providerType ?? "");
       if (pluginInvocation && input.expectedInvocationStatus === "executing"
         && !(input.error instanceof ToolGatewayHttpError) && !(input.error instanceof ToolContentValidationError)) {
-        reasonCode = findPluginWorkerUnavailableError(input.error)?.code ?? "tool_execution_outcome_unknown";
+        reasonCode = input.notSent
+          ? findPluginWorkerUnavailableError(input.error)?.code ?? PLUGIN_CALL_NOT_SENT_CODE
+          : "tool_execution_outcome_unknown";
       }
 
       const [actionRequest] = await tx
@@ -12516,7 +12551,7 @@ export function createToolGatewayService(
         .update(toolInvocations)
         .set({
           status: "failed",
-          idempotencyKey: pluginInvocation && input.expectedInvocationStatus === "executing" ? undefined : null,
+          idempotencyKey: pluginInvocation && input.expectedInvocationStatus === "executing" && !input.notSent ? undefined : null,
           errorCode: reasonCode,
           errorMessage: message,
           completedAt: now,
@@ -12956,6 +12991,8 @@ export function createToolGatewayService(
       status: "executing",
     });
 
+    let dispatching = false;
+    let resultReceived = false;
     try {
       await assertCurrentGatewayIssuer(session, tool, parameters, invocation.id, true);
       const executionTimeoutMs = timeoutMs(APPROVED_EXECUTION_TIMEOUT_MS);
@@ -12978,6 +13015,7 @@ export function createToolGatewayService(
                 invocation.id,
               )
             : null;
+      dispatching = true;
       const result = connectedMcpExecution
         ? connectedMcpExecution.result
         : tool.providerType === "paperclip_plugin_connection"
@@ -12988,12 +13026,13 @@ export function createToolGatewayService(
               executionTimeoutMs,
             )
           : (() => {
-              throw new ToolGatewayHttpError(
+              throw markPluginCallNotSent(new ToolGatewayHttpError(
                 409,
                 "Plugin actions cannot execute outside their originating run",
                 "approved_execution_unsupported",
-              );
+              ));
             })();
+      resultReceived = true;
       const resultValidation = await validateToolContent({
         value: result,
         direction: "result",
@@ -13073,6 +13112,7 @@ export function createToolGatewayService(
         claimUpdatedAt: claimed.updatedAt,
         expectedInvocationStatus: "executing",
         error,
+        notSent: !dispatching || (!resultReceived && isPluginCallNotSent(error)),
       });
       await writeToolCallEvent({
         invocationId: invocation.id,
@@ -16471,6 +16511,8 @@ export function createToolGatewayService(
         },
       });
 
+      let dispatching = false;
+      let resultReceived = false;
       try {
         await assertCurrentGatewayIssuer(session, tool, effectiveParameters, invocationId, !!input.approvedActionRequestId);
         const executionTimeoutMs = timeoutMs(input.timeoutMs, tool);
@@ -16512,6 +16554,7 @@ export function createToolGatewayService(
                   invocationId,
                 )
               : null;
+        dispatching = true;
         const result = recoveredGitHubPublication ?? (connectedMcpExecution
           ? connectedMcpExecution.result
           : tool.providerType === "paperclip_plugin_connection"
@@ -16534,6 +16577,7 @@ export function createToolGatewayService(
                 executeBuiltinTool(session, tool, effectiveParameters, invocationId),
                 executionTimeoutMs,
               ));
+        resultReceived = true;
 
         const resultValidation = await validateToolContent({
           value: result,
@@ -16674,14 +16718,18 @@ export function createToolGatewayService(
           normalizedError instanceof ToolGatewayHttpError
             ? normalizedError.status
             : 502;
+        const pluginCall = ["paperclip_plugin", "paperclip_plugin_connection"].includes(tool.providerType);
+        const notSent = pluginCall && (!dispatching || (!resultReceived && isPluginCallNotSent(normalizedError)));
         const reasonCode =
           normalizedError instanceof ToolContentValidationError
             ? normalizedError.reasonCode
             : normalizedError instanceof ToolGatewayHttpError
               ? normalizedError.reasonCode
-              : ["paperclip_plugin", "paperclip_plugin_connection"].includes(tool.providerType)
-                ? findPluginWorkerUnavailableError(normalizedError)?.code ?? "tool_execution_outcome_unknown"
-                : "tool_execution_failed";
+              : !pluginCall
+                ? "tool_execution_failed"
+                : notSent
+                  ? findPluginWorkerUnavailableError(normalizedError)?.code ?? PLUGIN_CALL_NOT_SENT_CODE
+                  : "tool_execution_outcome_unknown";
         const isRuntimeDeferred =
           status === 429 &&
           (reasonCode === "runtime_capacity_unavailable" ||
@@ -16707,6 +16755,7 @@ export function createToolGatewayService(
                   : "failed",
             errorCode: reasonCode,
             errorMessage: message,
+            ...(notSent ? { idempotencyKey: null } : {}),
             completedAt,
             updatedAt: completedAt,
           })
@@ -16793,7 +16842,7 @@ export function createToolGatewayService(
           });
         }
         if (reasonCode === "tool_execution_outcome_unknown") {
-          throw new ToolGatewayHttpError(status, `${message}. Check the provider before retrying.`, reasonCode);
+          throw new ToolGatewayHttpError(status, withAdvice(message, "Check the provider before retrying."), reasonCode);
         }
         throw normalizedError;
       }
@@ -16964,12 +17013,14 @@ export function createToolGatewayService(
       });
 
       const startedAt = Date.now();
+      let resultReceived = false;
       try {
         const result = await pluginToolDispatcher.executeTool(
           input.tool,
           requestedParameters,
           input.runContext,
         );
+        resultReceived = true;
         const resultValidation = await validateToolContent({
           value: result,
           direction: "result",
@@ -17029,12 +17080,15 @@ export function createToolGatewayService(
         return resultValidation.value as typeof result;
       } catch (err) {
         const status = err instanceof ToolGatewayHttpError ? err.status : 502;
+        const notSent = !resultReceived && isPluginCallNotSent(err);
         const reasonCode =
           err instanceof ToolContentValidationError
             ? err.reasonCode
             : err instanceof ToolGatewayHttpError
               ? err.reasonCode
-              : findPluginWorkerUnavailableError(err)?.code ?? "tool_execution_outcome_unknown";
+              : notSent
+                ? findPluginWorkerUnavailableError(err)?.code ?? PLUGIN_CALL_NOT_SENT_CODE
+                : "tool_execution_outcome_unknown";
         const message = err instanceof Error ? err.message : String(err);
         await db
           .update(toolInvocations)
@@ -17042,6 +17096,7 @@ export function createToolGatewayService(
             status: status === 504 ? "timed_out" : "failed",
             errorCode: reasonCode,
             errorMessage: message,
+            ...(notSent ? { idempotencyKey: null } : {}),
             completedAt: new Date(),
             updatedAt: new Date(),
           })
@@ -17088,7 +17143,7 @@ export function createToolGatewayService(
           });
         }
         if (reasonCode === "tool_execution_outcome_unknown") {
-          throw new ToolGatewayHttpError(status, `${message}. Check the provider before retrying.`, reasonCode);
+          throw new ToolGatewayHttpError(status, withAdvice(message, "Check the provider before retrying."), reasonCode);
         }
         throw err;
       }

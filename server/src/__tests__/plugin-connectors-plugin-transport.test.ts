@@ -16,11 +16,12 @@ import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { JsonRpcCallError, PLUGIN_RPC_ERROR_CODES } from "@paperclipai/plugin-sdk";
 import { and, eq } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
-  agents, approvals, companies, companyMemberships, createDb, heartbeatRuns, issues, pluginConnectorLegacyAccess, toolActionRequests,
+  agents, approvals, companies, companyMemberships, connectionGrants, createDb, heartbeatRuns, issues, pluginConnectorLegacyAccess, toolActionRequests,
   plugins, toolConnectionInstalls, toolConnections, toolInvocations, toolPolicies, toolProfileBindings, toolProfileEntries, toolProfiles,
 } from "@paperclipai/db";
 import { pluginAppSlug, pluginManifestV1Schema, type PaperclipPluginManifestV1 } from "@paperclipai/shared";
@@ -28,7 +29,9 @@ import { toolAccessService } from "../services/tool-access.js";
 import { createToolGatewayService } from "../services/tool-gateway.js";
 import { setPluginConnectorWorkers } from "../services/plugin-connector-runtime.js";
 import { completeLegacyPluginToolAccess } from "../services/plugin-connector-legacy-access.js";
-import type { PluginWorkerManager } from "../services/plugin-worker-manager.js";
+import { createPluginWorkerHandle, createPluginWorkerManager, type PluginWorkerManager } from "../services/plugin-worker-manager.js";
+import { createPluginToolRegistry } from "../services/plugin-tool-registry.js";
+import { startTaskDrain, stopTaskDrain } from "../services/task-admission.js";
 import type { PluginToolDispatcher } from "../services/plugin-tool-dispatcher.js";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
 import { createRunFixture, fakePluginDispatcher } from "./helpers/tool-gateway-service-harness.js";
@@ -207,7 +210,7 @@ const support = await getEmbeddedPostgresTestSupport();
     const normalCall = (parameters = { draft: false }, idempotencyKey?: string) => gateway.executeTool({
       sessionToken: session.token, tool: "fixture:update_record", parameters, idempotencyKey,
     });
-    return { company, execute, call, normalCall, result, policy };
+    return { company, gateway, execute, call, normalCall, result, policy };
   }
 
   it("returns the actual legacy success on replay", async () => {
@@ -331,7 +334,14 @@ const support = await getEmbeddedPostgresTestSupport();
     await fixture.call();
     if (kind !== "truncated") await db.update(toolInvocations).set({ resultSummary: { summary: "", ...(kind === "deleted" ? { contentDeletedAt: new Date().toISOString() } : {}) } })
       .where(eq(toolInvocations.companyId, fixture.company.id));
-    await expect(fixture.call()).rejects.toMatchObject({ reasonCode: "stored_result_unavailable", message: expect.stringContaining(kind === "deleted" ? "deleted" : "unavailable") });
+    if (kind === "truncated") {
+      const partial = { pluginId: "fixture", toolName: "update_record",
+        result: { truncated: true, content: expect.stringMatching(/^\[Truncated:[^\n]*\]\n\{.*xxx/s) } };
+      await expect(fixture.call()).resolves.toEqual(partial);
+      await expect(fixture.normalCall()).resolves.toMatchObject({ status: "replayed", result: partial });
+    } else {
+      await expect(fixture.call()).rejects.toMatchObject({ reasonCode: "stored_result_unavailable", message: expect.stringContaining(kind === "deleted" ? "deleted" : "unavailable") });
+    }
     expect(fixture.execute).toHaveBeenCalledTimes(1);
   });
 
@@ -429,6 +439,143 @@ const support = await getEmbeddedPostgresTestSupport();
     await f.gateway.declineActionRequest({ companyId: f.company.id, actionRequestId: requests[0].id, actor: { userId: actor.actorId } });
     await expect(call()).rejects.toMatchObject({ reasonCode: "action_declined" });
     expect(f.workers.calls).toHaveLength(0);
+  });
+
+  async function connectWrite(askFirst = false) {
+    const f = await setup();
+    const connected = await f.service.connectGalleryApp(f.company.id, { galleryKey: SLUG, connectionMethodKey: "api-key",
+      settings: { region: "eu" }, credentialValues: { "credentials.apiKey": "key-one" } }, actor);
+    const entry = connected.catalog.find(candidate => candidate.toolName === "request_access")!;
+    await f.service.finishGalleryAppConnection(f.company.id, connected.connectionId, {
+      enabledCatalogEntryIds: connected.catalog.map(candidate => candidate.id), askFirstCatalogEntryIds: askFirst ? [entry.id] : [],
+      access: { agentIds: [f.agentA.id] } }, actor);
+    const tool = (await pluginTools(f.gateway, f.a.token)).find(candidate => candidate.upstreamToolName === "request_access")!;
+    const call = (idempotencyKey?: string, sessionToken = f.a.token) => f.gateway.executeTool({
+      sessionToken, tool: tool.name, parameters: { draft: false }, idempotencyKey });
+    const requests = () => db.select().from(toolActionRequests).where(eq(toolActionRequests.companyId, f.company.id))
+      .orderBy(toolActionRequests.createdAt);
+    const approveLatest = async () => {
+      const request = (await requests()).at(-1)!;
+      if (request.approvalId) await db.update(approvals).set({ status: "approved", decidedByUserId: actor.actorId, decidedAt: new Date() })
+        .where(eq(approvals.id, request.approvalId));
+      return f.gateway.approveActionRequest({ companyId: f.company.id, actionRequestId: request.id, actor: { userId: actor.actorId } });
+    };
+    return { ...f, connectionId: connected.connectionId, call, requests, approveLatest };
+  }
+
+  async function withoutCredential(connectionId: string) {
+    const grants = await db.select().from(connectionGrants).where(eq(connectionGrants.connectionId, connectionId));
+    await db.update(connectionGrants).set({ credentialSecretRefs: [] }).where(eq(connectionGrants.connectionId, connectionId));
+    return async () => {
+      for (const grant of grants) await db.update(connectionGrants).set({ credentialSecretRefs: grant.credentialSecretRefs })
+        .where(eq(connectionGrants.id, grant.id));
+    };
+  }
+
+  it("runs a connector write once its missing credential is restored", async () => {
+    const f = await connectWrite();
+    const execute = vi.spyOn(f.workers.manager, "call").mockResolvedValue({ data: { updated: true } });
+    const restore = await withoutCredential(f.connectionId);
+    await expect(f.call()).rejects.toMatchObject({ reasonCode: "grant_credential_missing" });
+    await restore();
+    await expect(f.call()).resolves.toMatchObject({ status: "completed" });
+    await expect(f.call()).resolves.toMatchObject({ status: "replayed" });
+    expect(execute).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks for a new approval after an approved connector write was never sent", async () => {
+    const f = await connectWrite(true);
+    const execute = vi.spyOn(f.workers.manager, "call").mockResolvedValue({ data: { updated: true } });
+    await expect(f.call()).rejects.toMatchObject({ reasonCode: "approval_required" });
+    execute.mockRejectedValueOnce(new PluginWorkerUnavailableError({ pluginId: "inspection", workerStatus: "stopped", message: "Worker not running" }));
+    await expect(f.approveLatest()).resolves.toMatchObject({ status: "failed" });
+    await expect(f.call()).rejects.toMatchObject({ reasonCode: "approval_required" });
+    expect(await f.requests()).toHaveLength(2);
+    await expect(f.approveLatest()).resolves.toMatchObject({ status: "executed" });
+    expect(execute).toHaveBeenCalledTimes(2);
+  });
+
+  it("returns a large approved result as marked partial text without running it again", async () => {
+    const f = await connectWrite(true);
+    const execute = vi.spyOn(f.workers.manager, "call").mockResolvedValue({ data: { rows: "x".repeat(5000) } });
+    await expect(f.call()).rejects.toMatchObject({ reasonCode: "approval_required" });
+    await f.approveLatest();
+    await expect(f.call()).resolves.toMatchObject({ status: "replayed",
+      result: { truncated: true, content: expect.stringMatching(/^\[Truncated:[^\n]*\]\n\{.*xxx/s) } });
+    expect(execute).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks for a new approval after an approved legacy plugin action could not run", async () => {
+    const fixture = await legacyFixture("require_approval");
+    const requests = () => db.select().from(toolActionRequests).where(eq(toolActionRequests.companyId, fixture.company.id))
+      .orderBy(toolActionRequests.createdAt);
+    await expect(fixture.normalCall()).rejects.toMatchObject({ reasonCode: "approval_required" });
+    const [request] = await requests();
+    if (request.approvalId) await db.update(approvals).set({ status: "approved", decidedByUserId: actor.actorId, decidedAt: new Date() })
+      .where(eq(approvals.id, request.approvalId));
+    await expect(fixture.gateway.approveActionRequest({ companyId: fixture.company.id, actionRequestId: request.id, actor: { userId: actor.actorId } }))
+      .resolves.toMatchObject({ status: "failed" });
+    await expect(fixture.normalCall()).rejects.toMatchObject({ reasonCode: "approval_required" });
+    expect(await requests()).toHaveLength(2);
+    expect(fixture.execute).not.toHaveBeenCalled();
+  });
+
+  it.each(["executed", "refused"])("lets a later run reuse the key of an %s call for the same work only", async outcome => {
+    const f = await connectWrite();
+    const execute = vi.spyOn(f.workers.manager, "call").mockResolvedValue({ data: { updated: true } });
+    if (outcome === "refused") execute.mockResolvedValueOnce({ error: "Refused" });
+    if (outcome === "refused") await expect(f.call("same-work")).rejects.toThrow("Refused");
+    else await f.call("same-work");
+    const [issue] = await db.select().from(issues).where(eq(issues.companyId, f.company.id)).limit(1);
+    await db.update(heartbeatRuns).set({ status: "succeeded" }).where(eq(heartbeatRuns.id, f.a.runId));
+    const [run] = await db.insert(heartbeatRuns).values({ companyId: f.company.id, agentId: f.agentA.id, issueId: issue.id, scopeKind: "issue",
+      invocationSource: "on_demand", status: "running", responsibleUserId: actor.actorId, contextSnapshot: { issueId: issue.id } }).returning();
+    const later = await f.gateway.createSession({ companyId: f.company.id, agentId: f.agentA.id, runId: run.id, issueId: issue.id });
+    await expect(f.call("same-work", later.token)).resolves.toMatchObject({ status: outcome === "refused" ? "completed" : "replayed" });
+    expect(execute).toHaveBeenCalledTimes(outcome === "refused" ? 2 : 1);
+  });
+
+  describe.each(["legacy", "normal"])("errors the real registry and worker manager raise (%s)", entry => {
+    it.each(["tool not registered", "worker not running", "no worker registered", "held for idle sleep"])(
+      "runs the call once it can be sent after: %s", async failure => {
+        const fixture = await legacyFixture();
+        let ready = false;
+        const send = vi.fn(async () => ({ data: { updated: true } }));
+        const real = createPluginWorkerManager();
+        const handle = failure === "held for idle sleep" ? createPluginWorkerHandle("fixture-db-id", {
+          entrypointPath: fileURLToPath(new URL("./fixtures/plugin-worker-fast-response-hang.cjs", import.meta.url)),
+          manifest, config: {}, instanceInfo: { instanceId: "instance-1", hostVersion: "1.0.0" }, apiVersion: 1, hostHandlers: {},
+        }) : null;
+        const registry = createPluginToolRegistry({
+          isRunning: () => ready || failure !== "worker not running",
+          call: (...args: Parameters<PluginWorkerManager["call"]>) => ready ? send() : handle ? handle.call(args[1], args[2]) : real.call(...args),
+        } as unknown as PluginWorkerManager);
+        const register = () => registry.registerPlugin("fixture", { ...manifest, tools: [
+          { name: "update_record", displayName: "Update record", description: "Update record", parametersSchema: { type: "object" } },
+        ] }, "fixture-db-id");
+        if (failure !== "tool not registered") register();
+        fixture.execute.mockImplementation((...args: Parameters<typeof registry.executeTool>) => registry.executeTool(...args));
+        const call: () => Promise<unknown> = entry === "legacy" ? fixture.call : fixture.normalCall;
+        try {
+          if (handle) {
+            await handle.start();
+            const drain = startTaskDrain({ purpose: "idle", ttlMs: 60_000 });
+            await expect(handle.prepareIdleSleep!({ ownerId: drain.ownerId!, expiresAt: drain.expiresAt!.getTime() })).resolves.toBe("none");
+          }
+          await expect(call()).rejects.toThrow(/not registered|not running|No worker registered|held for idle sleep/);
+          const [failed] = await db.select().from(toolInvocations).where(eq(toolInvocations.companyId, fixture.company.id));
+          expect(failed).toMatchObject({ status: "failed", idempotencyKey: null });
+          expect(failed.errorCode).not.toBe("tool_execution_outcome_unknown");
+          ready = true;
+          register();
+          await call();
+          await call();
+          expect(send).toHaveBeenCalledTimes(1);
+        } finally {
+          stopTaskDrain();
+          await handle?.stop().catch(() => undefined);
+        }
+      }, 30_000);
   });
 
   it("connects accounts with settings and per-call credentials, and grants tools only through an install", async () => {

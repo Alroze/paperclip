@@ -26,6 +26,7 @@ import type {
 import type { ToolRunContext, ToolResult, ExecuteToolParams } from "@paperclipai/plugin-sdk";
 import type { PluginWorkerManager } from "./plugin-worker-manager.js";
 import { logger } from "../middleware/logger.js";
+import { markPluginCallNotSent } from "./plugin-worker-unavailable-error.js";
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -389,9 +390,9 @@ export function createPluginToolRegistry(
       // 1. Resolve the namespaced name
       const parsed = parseName(namespacedName);
       if (!parsed) {
-        throw new Error(
+        throw markPluginCallNotSent(new Error(
           `Invalid tool name "${namespacedName}". Expected format: "<pluginId>${TOOL_NAMESPACE_SEPARATOR}<toolName>"`,
-        );
+        ));
       }
 
       const { pluginId, toolName } = parsed;
@@ -399,27 +400,27 @@ export function createPluginToolRegistry(
       // 2. Verify the tool is registered
       const tool = byNamespace.get(namespacedName);
       if (!tool) {
-        throw new Error(
+        throw markPluginCallNotSent(new Error(
           `Tool "${namespacedName}" is not registered. ` +
           `The plugin may not be installed or its worker may not be running.`,
-        );
+        ));
       }
 
       // 3. Verify the worker manager is available
       if (!workerManager) {
-        throw new Error(
+        throw markPluginCallNotSent(new Error(
           `Cannot execute tool "${namespacedName}" — no worker manager configured. ` +
           `Tool execution requires a PluginWorkerManager.`,
-        );
+        ));
       }
 
       // 4. Verify the plugin worker is running (use DB UUID for worker lookup)
       const dbId = tool.pluginDbId;
       if (!workerManager.isRunning(dbId)) {
-        throw new Error(
+        throw markPluginCallNotSent(new Error(
           `Cannot execute tool "${namespacedName}" — ` +
           `worker for plugin "${pluginId}" is not running.`,
-        );
+        ));
       }
 
       // 5. Dispatch the executeTool RPC call to the worker
