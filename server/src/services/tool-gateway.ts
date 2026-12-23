@@ -1854,7 +1854,7 @@ export function createToolGatewayService(
     const cached = upstreamHandoffs.get(invocation.id);
     if (cached && cached.expires > Date.now()) return cached.pending;
     upstreamHandoffs.delete(invocation.id);
-    const stored = asRecord(storedInvocationResult(invocation));
+    const stored = asRecord(invocation.resultSummary?.summary ? storedInvocationResult(invocation) : null);
     const pending = asRecord(stored?.upstreamPending);
     if (!pending || !["approval", "authorization"].includes(String(pending.kind))) return undefined;
     return { ...pending, links: [] } as unknown as ToolUpstreamPending;
@@ -2040,7 +2040,9 @@ export function createToolGatewayService(
       );
     }
     try {
-      return await policyService.recordInvocation(input, decision, recordOptions);
+      const recorded = await policyService.recordInvocation(input, decision, recordOptions);
+      if (recorded.replayed && recorded.invocation.status === "succeeded") storedInvocationResult(recorded.invocation);
+      return recorded;
     } catch (error) {
       const details = error instanceof HttpError ? asRecord(error.details) : null;
       if (error instanceof HttpError && error.status === 409 && details?.reasonCode === "legacy_tool_idempotency_unverifiable") {
@@ -12389,7 +12391,11 @@ export function createToolGatewayService(
     invocation: typeof toolInvocations.$inferSelect,
   ): unknown {
     const summary = invocation.resultSummary?.summary;
-    if (typeof summary !== "string") return null;
+    if (typeof summary !== "string") {
+      throw new ToolGatewayHttpError(409,
+        "This tool call was already recorded, but its saved result is unavailable. Reconcile the original outcome before starting a new action.",
+        "stored_result_unavailable", { invocationId: invocation.id });
+    }
     try {
       return JSON.parse(summary);
     } catch {
@@ -16354,7 +16360,7 @@ export function createToolGatewayService(
             invocationId,
             status: "replayed" as const,
             tool: tool.name,
-            result: recorded.invocation.resultSummary ?? null,
+            result: storedInvocationResult(recorded.invocation),
           };
         }
         if (accessDecision.decision === "require_approval") {

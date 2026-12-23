@@ -20,7 +20,7 @@ import { and, eq } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   agents, approvals, companies, companyMemberships, createDb, heartbeatRuns, issues, pluginConnectorLegacyAccess, toolActionRequests,
-  plugins, toolConnectionInstalls, toolConnections, toolProfileBindings, toolProfileEntries, toolProfiles,
+  plugins, toolConnectionInstalls, toolConnections, toolInvocations, toolProfileBindings, toolProfileEntries, toolProfiles,
 } from "@paperclipai/db";
 import { pluginAppSlug, pluginManifestV1Schema, type PaperclipPluginManifestV1 } from "@paperclipai/shared";
 import { toolAccessService } from "../services/tool-access.js";
@@ -118,6 +118,82 @@ const support = await getEmbeddedPostgresTestSupport();
   }
   const pluginTools = async (gateway: ReturnType<typeof createToolGatewayService>, token: string) =>
     (await gateway.listToolsForSession(token)).filter(tool => tool.providerType === "paperclip_plugin_connection");
+
+  it.each(["returned", "thrown"])("retries a %s plugin refusal but never repeats a successful write", async (failureKind) => {
+    const f = await setup();
+    const connected = await f.service.connectGalleryApp(f.company.id, { galleryKey: SLUG, connectionMethodKey: "api-key",
+      settings: { region: "eu" }, credentialValues: { "credentials.apiKey": "key-one" } }, actor);
+    await f.service.finishGalleryAppConnection(f.company.id, connected.connectionId, {
+      enabledCatalogEntryIds: connected.catalog.map(entry => entry.id), askFirstCatalogEntryIds: [], access: { agentIds: [f.agentA.id] } }, actor);
+    const tool = (await pluginTools(f.gateway, f.a.token)).find(candidate => candidate.upstreamToolName === "request_access")!;
+    let refused = true;
+    const execute = vi.spyOn(f.workers.manager, "call").mockImplementation(async () => {
+      if (refused) {
+        if (failureKind === "thrown") throw new Error("Record was created manually");
+        return { error: "Record was created manually" };
+      }
+      return { data: { updated: true } };
+    });
+    const call = () => f.gateway.executeTool({ sessionToken: f.a.token, tool: tool.name, parameters: { draft: false } });
+    await expect(call()).rejects.toMatchObject({ message: expect.stringContaining("Record was created manually") });
+    const [failed] = await db.select().from(toolInvocations).where(eq(toolInvocations.companyId, f.company.id));
+    expect(failed).toMatchObject({ status: "failed", resultSummary: null, idempotencyKey: expect.any(String) });
+    expect(await db.select().from(toolActionRequests).where(eq(toolActionRequests.companyId, f.company.id))).toHaveLength(0);
+    refused = false;
+    const retried = await call();
+    expect(retried).toMatchObject({ status: "completed", result: { data: { updated: true } } });
+    expect(retried.invocationId).not.toBe(failed.id);
+    expect(execute).toHaveBeenCalledTimes(2);
+    const repeated = await call();
+    expect(repeated).toMatchObject({ status: "replayed", invocationId: retried.invocationId, result: retried.result });
+    expect(execute).toHaveBeenCalledTimes(2);
+    await db.update(toolInvocations).set({ resultSummary: null }).where(eq(toolInvocations.id, retried.invocationId));
+    await expect(call()).rejects.toMatchObject({ reasonCode: "stored_result_unavailable", message: expect.stringContaining("saved result is unavailable") });
+    expect(execute).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([false, true])("reports a missing stored result without repeating an executed action (ask first: %s)", async (askFirst) => {
+    const f = await setup();
+    const connected = await f.service.connectGalleryApp(f.company.id, { galleryKey: SLUG, connectionMethodKey: "api-key",
+      settings: { region: "eu" }, credentialValues: { "credentials.apiKey": "key-one" } }, actor);
+    const entry = connected.catalog.find(candidate => candidate.toolName === "request_access")!;
+    await f.service.finishGalleryAppConnection(f.company.id, connected.connectionId, {
+      enabledCatalogEntryIds: connected.catalog.map(candidate => candidate.id), askFirstCatalogEntryIds: askFirst ? [entry.id] : [], access: { agentIds: [f.agentA.id] } }, actor);
+    const tool = (await pluginTools(f.gateway, f.a.token)).find(candidate => candidate.upstreamToolName === "request_access")!;
+    const execute = vi.spyOn(f.workers.manager, "call").mockResolvedValue({ data: { updated: true } });
+    const call = () => f.gateway.executeTool({ sessionToken: f.a.token, tool: tool.name, parameters: { draft: false } });
+    if (askFirst) {
+      await expect(call()).rejects.toMatchObject({ reasonCode: "approval_required" });
+      const [request] = await db.select().from(toolActionRequests).where(eq(toolActionRequests.companyId, f.company.id));
+      if (request.approvalId) await db.update(approvals).set({ status: "approved", decidedByUserId: actor.actorId, decidedAt: new Date() }).where(eq(approvals.id, request.approvalId));
+      await f.gateway.approveActionRequest({ companyId: f.company.id, actionRequestId: request.id, actor: { userId: actor.actorId } });
+    } else {
+      await expect(call()).resolves.toMatchObject({ status: "completed", result: { data: { updated: true } } });
+    }
+    await expect(call()).resolves.toMatchObject({ status: "replayed", result: { data: { updated: true } } });
+    expect(execute).toHaveBeenCalledTimes(1);
+    await db.update(toolInvocations).set({ resultSummary: null }).where(eq(toolInvocations.companyId, f.company.id));
+    await expect(call()).rejects.toMatchObject({ reasonCode: "stored_result_unavailable", message: expect.stringContaining("saved result is unavailable") });
+    expect(execute).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps repeated pending and declined plugin actions behind their approval gate", async () => {
+    const f = await setup();
+    const connected = await f.service.connectGalleryApp(f.company.id, { galleryKey: SLUG, connectionMethodKey: "api-key",
+      settings: { region: "eu" }, credentialValues: { "credentials.apiKey": "key-one" } }, actor);
+    const entry = connected.catalog.find(candidate => candidate.toolName === "request_access")!;
+    await f.service.finishGalleryAppConnection(f.company.id, connected.connectionId, {
+      enabledCatalogEntryIds: connected.catalog.map(candidate => candidate.id), askFirstCatalogEntryIds: [entry.id], access: { agentIds: [f.agentA.id] } }, actor);
+    const tool = (await pluginTools(f.gateway, f.a.token)).find(candidate => candidate.upstreamToolName === "request_access")!;
+    const call = () => f.gateway.executeTool({ sessionToken: f.a.token, tool: tool.name, parameters: { draft: false } });
+    await expect(call()).rejects.toMatchObject({ reasonCode: "approval_required" });
+    await expect(call()).rejects.toMatchObject({ reasonCode: "approval_required" });
+    const requests = await db.select().from(toolActionRequests).where(eq(toolActionRequests.companyId, f.company.id));
+    expect(requests).toHaveLength(1);
+    await f.gateway.declineActionRequest({ companyId: f.company.id, actionRequestId: requests[0].id, actor: { userId: actor.actorId } });
+    await expect(call()).rejects.toMatchObject({ reasonCode: "action_declined" });
+    expect(f.workers.calls).toHaveLength(0);
+  });
 
   it("connects accounts with settings and per-call credentials, and grants tools only through an install", async () => {
     const f = await setup();

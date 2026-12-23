@@ -3209,7 +3209,16 @@ export function toolAccessPolicyService(db: Pick<Db, "select" | "insert" | "upda
       : unscopedIdempotencyKey;
     if (idempotencyKey) {
       const existing = await findInvocationByKey(input.companyId, idempotencyKey);
-      if (existing) return { invocation: existing, replayed: true, actionRequest: null };
+      if (existing) {
+        if (existing.status !== "failed" || existing.providerType !== "paperclip_plugin_connection"
+          || existing.errorCode === "provider_interaction_required") {
+          return { invocation: existing, replayed: true, actionRequest: null };
+        }
+        await db.update(toolInvocations).set({ idempotencyKey: null }).where(and(
+          eq(toolInvocations.id, existing.id), eq(toolInvocations.status, "failed"),
+          eq(toolInvocations.idempotencyKey, idempotencyKey),
+        ));
+      }
     }
     const unattributedEarlierOperation = () => conflict(
       "An earlier operation with this request cannot be attributed to the person who opened this session. Reconcile it before retrying; use a new explicit idempotency key only for an intentional new operation.",
