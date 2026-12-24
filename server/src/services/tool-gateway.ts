@@ -311,7 +311,7 @@ import {
   type ToolRuntimeSlotView,
 } from "./tool-runtime-supervisor.js";
 import { recordToolRuntimeAuditWriteFailure } from "./tool-runtime-metrics.js";
-import { unresolvedRecoveryToolInvocation } from "./recovery-effect-receipts.js";
+import { TOOL_EXECUTION_BOOKKEEPING_FAILED_CODE, unresolvedRecoveryToolInvocation } from "./recovery-effect-receipts.js";
 import { isRetiredComposioConnection, RETIRED_COMPOSIO_MESSAGE } from "@paperclipai/shared";
 import {
   createPaperclipCloudConnector,
@@ -1750,11 +1750,19 @@ function sessionDiscoveryKey(session: ToolGatewaySession): string {
 /** A plugin call that failed before it was sent, with no worker refusal to name. */
 const PLUGIN_CALL_NOT_SENT_CODE = "plugin_call_not_sent";
 
-/** The external write succeeded but post-save bookkeeping (audit, tool-call
- * event, delivery marking) threw. The row stays `succeeded` so same-run replay
- * returns the saved result, but the recovery fence treats it as unresolved so
- * a recovery run does not repeat the write. */
-export const TOOL_EXECUTION_BOOKKEEPING_FAILED_CODE = "tool_execution_bookkeeping_failed";
+/** Plugin-served tools, both legacy top-level and connection-backed. */
+const isPluginProvider = (providerType: string | null | undefined) =>
+  providerType === "paperclip_plugin" || providerType === "paperclip_plugin_connection";
+
+/** Settle a failed call in one statement: a saved success stays `succeeded` and
+ * is marked so the recovery fence does not let a later run repeat it. */
+function failedInvocationOutcome(failureStatus: "failed" | "timed_out" | "rate_limited", reasonCode: string) {
+  const succeeded = sql`${toolInvocations.status} = 'succeeded'`;
+  return {
+    status: sql<string>`case when ${succeeded} then ${toolInvocations.status} else ${failureStatus} end`,
+    errorCode: sql<string>`case when ${succeeded} then ${TOOL_EXECUTION_BOOKKEEPING_FAILED_CODE} else ${reasonCode} end`,
+  };
+}
 
 export function createToolGatewayService(
   db: Db,
@@ -12411,7 +12419,7 @@ export function createToolGatewayService(
     invocation: typeof toolInvocations.$inferSelect,
     requireSuccess = true,
   ): unknown {
-    if (requireSuccess && invocation.providerType === "paperclip_plugin" && invocation.status !== "succeeded") {
+    if (requireSuccess && isPluginProvider(invocation.providerType) && invocation.status !== "succeeded") {
       throw new ToolGatewayHttpError(409,
         invocation.status === "awaiting_approval"
           ? "This tool call has status awaiting_approval. Wait for the approval decision."
@@ -12421,7 +12429,7 @@ export function createToolGatewayService(
         { invocationId: invocation.id, status: invocation.status });
     }
     const summary = invocation.resultSummary?.summary;
-    if (requireSuccess && invocation.providerType === "paperclip_plugin" && (typeof summary !== "string" || !summary || invocation.resultSummary?.contentDeletedAt)) {
+    if (requireSuccess && isPluginProvider(invocation.providerType) && (typeof summary !== "string" || !summary || invocation.resultSummary?.contentDeletedAt)) {
       throw new ToolGatewayHttpError(409,
         `This tool call was already recorded, but its saved result is unavailable${invocation.resultSummary?.contentDeletedAt ? " because it was deleted" : ""}. Reconcile the original outcome before starting a new action.`,
         "stored_result_unavailable", { invocationId: invocation.id });
@@ -12429,12 +12437,12 @@ export function createToolGatewayService(
     if (typeof summary !== "string") return null;
     // Saved results are cut at a fixed length. A complete one is serialized
     // JSON, so it never ends this way.
-    if (requireSuccess && summary.endsWith("...")) {
+    if (requireSuccess && isPluginProvider(invocation.providerType) && summary.endsWith("...")) {
       const partial = {
         truncated: true,
         content: `[Truncated: only the start of this saved result is available. The call was not run again.]\n${summary}`,
       };
-      if (invocation.providerType !== "paperclip_plugin") return partial;
+      if (invocation.providerType === "paperclip_plugin_connection") return partial;
       const [pluginId, ...toolName] = invocation.toolName.split(":");
       return { pluginId, toolName: toolName.join(":"), result: partial };
     }
@@ -12526,7 +12534,16 @@ export function createToolGatewayService(
         .where(eq(toolInvocations.id, input.invocationId))
         .for("update")
         .limit(1);
-      if (invocation?.status !== input.expectedInvocationStatus) return false;
+      if (invocation?.status !== input.expectedInvocationStatus) {
+        // The write was saved and later bookkeeping threw: keep the success,
+        // but leave the mark the recovery fence reads.
+        if (input.expectedInvocationStatus === "executing" && invocation?.status === "succeeded") {
+          await tx.update(toolInvocations)
+            .set({ errorCode: TOOL_EXECUTION_BOOKKEEPING_FAILED_CODE, errorMessage: message, updatedAt: now })
+            .where(eq(toolInvocations.id, input.invocationId));
+        }
+        return false;
+      }
       const pluginInvocation = ["paperclip_plugin", "paperclip_plugin_connection"].includes(invocation.providerType ?? "");
       if (pluginInvocation && input.expectedInvocationStatus === "executing"
         && !(input.error instanceof ToolGatewayHttpError) && !(input.error instanceof ToolContentValidationError)) {
@@ -16398,7 +16415,11 @@ export function createToolGatewayService(
         if (recorded.replayed && !retryingSlackRateLimit && !retryingGitHubPublication && !retryingMcpTask) {
           if (gitHubPublicationReplay && !gitHubReplayPolicyAllowed)
             throw new ToolGatewayHttpError(policyErrorStatus(accessDecision), accessDecision.explanation, accessDecision.reasonCode);
-          const result = storedInvocationResult(recorded.invocation);
+          // Only plugin replays are decoded and checked; other providers keep
+          // returning the saved summary as recorded.
+          const result = isPluginProvider(recorded.invocation.providerType)
+            ? storedInvocationResult(recorded.invocation)
+            : recorded.invocation.resultSummary ?? null;
           await writeAudit({
             session,
             companyId: session.companyId,
@@ -16750,26 +16771,13 @@ export function createToolGatewayService(
           throw normalizedError;
         }
         const completedAt = new Date();
-        const [current] = await db
-          .select({ status: toolInvocations.status })
-          .from(toolInvocations)
-          .where(eq(toolInvocations.id, invocationId))
-          .limit(1);
         await db
           .update(toolInvocations)
           .set({
-            status:
-              current?.status !== "succeeded"
-                ? status === 504
-                  ? "timed_out"
-                  : status === 429
-                    ? "rate_limited"
-                    : "failed"
-                : "succeeded",
-            errorCode:
-              current?.status !== "succeeded"
-                ? reasonCode
-                : TOOL_EXECUTION_BOOKKEEPING_FAILED_CODE,
+            ...failedInvocationOutcome(
+              status === 504 ? "timed_out" : status === 429 ? "rate_limited" : "failed",
+              reasonCode,
+            ),
             errorMessage: message,
             ...(notSent ? { idempotencyKey: null } : {}),
             completedAt,
@@ -17107,26 +17115,12 @@ export function createToolGatewayService(
                 : "tool_execution_outcome_unknown";
         const message = err instanceof Error ? err.message : String(err);
         const completedAt = new Date();
-        const [current] = await db
-          .select({ status: toolInvocations.status })
-          .from(toolInvocations)
-          .where(eq(toolInvocations.id, invocationId))
-          .limit(1);
         await db
           .update(toolInvocations)
           .set({
-            status:
-              current?.status !== "succeeded"
-                ? status === 504
-                  ? "timed_out"
-                  : status === 429
-                    ? "rate_limited"
-                    : "failed"
-                : "succeeded",
-            errorCode:
-              current?.status !== "succeeded"
-                ? reasonCode
-                : TOOL_EXECUTION_BOOKKEEPING_FAILED_CODE,
+            // No "rate_limited" here: the recovery fence does not match it, and
+            // a call that reached the plugin has an unconfirmed outcome.
+            ...failedInvocationOutcome(status === 504 ? "timed_out" : "failed", reasonCode),
             errorMessage: message,
             ...(notSent ? { idempotencyKey: null } : {}),
             completedAt,

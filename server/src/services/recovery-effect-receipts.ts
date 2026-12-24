@@ -6,6 +6,11 @@ import { recoveryRunAncestry } from "./recovery-run-ancestry.js";
 const record = (value: unknown): Record<string, unknown> =>
   value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
 
+/** The external write succeeded but later bookkeeping (audit, tool-call event,
+ * delivery marking) threw. The row stays `succeeded` so same-run replay returns
+ * the saved result, while the recovery fence treats it as unresolved. */
+export const TOOL_EXECUTION_BOOKKEEPING_FAILED_CODE = "tool_execution_bookkeeping_failed";
+
 export const RUNNER_API_COMPLETED_ACTION = "runner.api_completed";
 
 const UNKNOWN_API_OUTCOME = { ok: false, status: null, error: "api_outcome_unknown", outcome: "unknown",
@@ -50,7 +55,8 @@ export async function unresolvedRecoveryToolInvocation(db: Db, input: {
       eq(toolInvocations.connectionId, input.connectionId), eq(toolInvocations.toolName, input.toolName),
       ne(toolInvocations.runId, input.runId),
       sql`${toolInvocations.riskLevel} is distinct from 'read'`,
-      sql`${toolInvocations.status} in ('executing', 'failed', 'timed_out') or ${toolInvocations.errorCode} = 'tool_execution_bookkeeping_failed'`,
+      or(inArray(toolInvocations.status, ["executing", "failed", "timed_out"]),
+        eq(toolInvocations.errorCode, TOOL_EXECUTION_BOOKKEEPING_FAILED_CODE)),
       sql`${toolInvocations.startedAt} is not null`,
       sql`${heartbeatRuns.createdAt} < (select created_at from heartbeat_runs
         where id = ${input.runId} and company_id = ${input.companyId})`,

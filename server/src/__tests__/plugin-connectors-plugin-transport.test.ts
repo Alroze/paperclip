@@ -18,7 +18,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { JsonRpcCallError, PLUGIN_RPC_ERROR_CODES } from "@paperclipai/plugin-sdk";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   agents, approvals, companies, companyMemberships, connectionGrants, createDb, heartbeatRuns, issues, pluginConnectorLegacyAccess, toolActionRequests,
@@ -462,6 +462,42 @@ const support = await getEmbeddedPostgresTestSupport();
     };
     return { ...f, connectionId: connected.connectionId, call, requests, approveLatest };
   }
+
+  it.each([false, true])("does not repeat a saved write in a successor run after bookkeeping fails (ask first: %s)", async (askFirst) => {
+    const f = await connectWrite(askFirst);
+    const execute = vi.spyOn(f.workers.manager, "call").mockResolvedValue({ data: { updated: true } });
+    await db.execute(sql`create function fail_call_completed() returns trigger language plpgsql as
+      $$ begin raise exception 'bookkeeping unavailable'; end $$`);
+    await db.execute(sql`create trigger fail_call_completed before insert on tool_call_events
+      for each row when (new.event_type = 'call_completed') execute function fail_call_completed()`);
+    try {
+      if (askFirst) {
+        await expect(f.call()).rejects.toMatchObject({ reasonCode: "approval_required" });
+        await f.approveLatest();
+      } else {
+        await expect(f.call()).rejects.toThrow();
+      }
+    } finally {
+      await db.execute(sql`drop function fail_call_completed() cascade`);
+    }
+    const [saved] = await db.select().from(toolInvocations).where(eq(toolInvocations.companyId, f.company.id));
+    expect(saved.status).toBe("succeeded");
+    // The same run still gets its saved result.
+    await expect(f.call()).resolves.toMatchObject({ status: "replayed", result: { data: { updated: true } } });
+
+    const [source] = await db.update(heartbeatRuns).set({ status: "failed", finishedAt: new Date() })
+      .where(eq(heartbeatRuns.id, f.a.runId)).returning();
+    const [successor] = await db.insert(heartbeatRuns).values({ companyId: f.company.id, agentId: f.agentA.id,
+      issueId: source.issueId, scopeKind: "issue", invocationSource: "on_demand", status: "running",
+      responsibleUserId: actor.actorId, retryOfRunId: source.id, contextSnapshot: { issueId: source.issueId },
+      createdAt: new Date(source.createdAt.getTime() + 1_000) }).returning();
+    const session = await f.gateway.createSession({ companyId: f.company.id, agentId: f.agentA.id,
+      runId: successor.id, issueId: source.issueId! });
+    const outcome = await f.call(undefined, session.token).catch((error: unknown) => error);
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(outcome).toMatchObject({ reasonCode: "recovery_effect_outcome_unresolved" });
+    expect(saved.errorCode).toBe("tool_execution_bookkeeping_failed");
+  });
 
   async function withoutCredential(connectionId: string) {
     const grants = await db.select().from(connectionGrants).where(eq(connectionGrants.connectionId, connectionId));
