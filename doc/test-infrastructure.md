@@ -79,7 +79,7 @@ probe reuses it instead of starting a throwaway cluster. The key hashes the
 embedded-postgres version, the initdb flags, and every migration file, so a
 changed migration builds a new template. Each suite still runs
 `applyPendingMigrations` on its copy, which is a no-op when the template is
-current. Templates for other keys are removed after seven days without use.
+current. Templates for other keys are removed after one day without use.
 
 A template is a Postgres data directory, and starting it executes its
 configuration, so the cache is private to the current OS user: the root is
