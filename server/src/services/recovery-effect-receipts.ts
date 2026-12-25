@@ -13,6 +13,14 @@ export const TOOL_EXECUTION_BOOKKEEPING_FAILED_CODE = "tool_execution_bookkeepin
 
 export const RUNNER_API_COMPLETED_ACTION = "runner.api_completed";
 
+/** An external write whose outcome is still unknown: still in flight, failed,
+ * timed out, or succeeded while later bookkeeping threw. Shared by the two
+ * recovery fallback checks so the bookkeeping-failed fence matches everywhere. */
+export function unresolvedInvocationCondition() {
+  return or(inArray(toolInvocations.status, ["executing", "failed", "timed_out"]),
+    eq(toolInvocations.errorCode, TOOL_EXECUTION_BOOKKEEPING_FAILED_CODE));
+}
+
 const UNKNOWN_API_OUTCOME = { ok: false, status: null, error: "api_outcome_unknown", outcome: "unknown",
   guidance: "An earlier attempt of this operation may already have applied. Read the current state, and do not repeat the change if it is already there. Independent work and reads remain available." };
 
@@ -55,8 +63,7 @@ export async function unresolvedRecoveryToolInvocation(db: Db, input: {
       eq(toolInvocations.connectionId, input.connectionId), eq(toolInvocations.toolName, input.toolName),
       ne(toolInvocations.runId, input.runId),
       sql`${toolInvocations.riskLevel} is distinct from 'read'`,
-      or(inArray(toolInvocations.status, ["executing", "failed", "timed_out"]),
-        eq(toolInvocations.errorCode, TOOL_EXECUTION_BOOKKEEPING_FAILED_CODE)),
+      unresolvedInvocationCondition(),
       sql`${toolInvocations.startedAt} is not null`,
       sql`${heartbeatRuns.createdAt} < (select created_at from heartbeat_runs
         where id = ${input.runId} and company_id = ${input.companyId})`,
