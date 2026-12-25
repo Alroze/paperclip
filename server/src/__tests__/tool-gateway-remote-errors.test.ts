@@ -960,4 +960,3 @@ describe("bookkeeping-failed MCP replays", () => {
     expect(invocation.errorCode).toBe("tool_execution_bookkeeping_failed");
   }, 60_000);
 });
-});
