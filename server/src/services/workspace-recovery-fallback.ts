@@ -33,6 +33,7 @@ import { captureReadOnlyWorkspaceArchive, sandboxProviderFailureLabel } from "./
 import { restoreRemoteWorkspaceArchive } from "./remote-workspace-snapshot-archive.js";
 import { readSystemRecovery, type SystemRecoveryState } from "./system-recovery-state.js";
 import { readWorkspaceRecovery, verifiedWorkspaceRepairReceipt } from "./workspace-recovery-receipt.js";
+import { unresolvedInvocationCondition } from "./recovery-effect-receipts.js";
 
 /**
  * Automatic fallback for a retained-file hold whose recorded source can never
@@ -76,7 +77,9 @@ export function retainedSourceFallbackNote(input: { runId: string; snapshotId: s
     + "Its completed external actions remain recorded and must not be repeated.";
 }
 
-async function uncertainExternalAction(db: Db, run: typeof heartbeatRuns.$inferSelect) {
+/** Module-private: true if an external write is not certain (in-flight, failed, timed-out,
+ * or succeeded with later bookkeeping failure). Exported for testing seam. */
+export async function uncertainExternalAction(db: Db, run: typeof heartbeatRuns.$inferSelect) {
   for (const receipt of Object.values(object(run.resultJson?.apiToolReceipts)).map(object)) {
     let result = object(receipt.result);
     if (receipt.encryptedResult) {
@@ -94,7 +97,7 @@ async function uncertainExternalAction(db: Db, run: typeof heartbeatRuns.$inferS
   const [invocation] = await db.select({ id: toolInvocations.id }).from(toolInvocations).where(and(
     eq(toolInvocations.companyId, run.companyId), eq(toolInvocations.runId, run.id),
     sql`${toolInvocations.riskLevel} is distinct from 'read'`,
-    inArray(toolInvocations.status, ["executing", "failed", "timed_out"]),
+    unresolvedInvocationCondition(),
     sql`${toolInvocations.startedAt} is not null`)).limit(1);
   return Boolean(invocation);
 }

@@ -28,6 +28,7 @@ import { notifyStatusCardIssueChange } from "./status-card-notifications.js";
 import { readRunCancellation } from "./run-cancellation.js";
 import { activeIssueInteractionCondition } from "./issue-question-context.js";
 import { readSystemRecovery } from "./system-recovery-state.js";
+import { unresolvedInvocationCondition } from "./recovery-effect-receipts.js";
 import { readWorkspaceProviderFailure } from "./workspace-provider-failure.js";
 import { RESTART_CLASS_FAILURE_CODES, continuationCauseIsSystemOwned, isLegacyLaunchUnpreparedFailure, isPersonOwnedFailureCode }
   from "./continuation-cause.js";
@@ -185,7 +186,8 @@ async function unverifiedActions(tx: Db, run: typeof heartbeatRuns.$inferSelect)
   const rows = await tx.select({ toolName: toolInvocations.toolName }).from(toolInvocations).where(and(
     eq(toolInvocations.companyId, run.companyId), eq(toolInvocations.runId, run.id),
     sql`${toolInvocations.riskLevel} is distinct from 'read'`,
-    inArray(toolInvocations.status, ["executing", "failed", "timed_out"]))).limit(20);
+    unresolvedInvocationCondition(),
+    sql`${toolInvocations.startedAt} is not null`)).limit(20);
   for (const row of rows) names.add(row.toolName);
   return [...names].slice(0, 20);
 }

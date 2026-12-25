@@ -894,3 +894,70 @@ describeToolGatewayEmbeddedPostgres("tool gateway service: remote errors and eli
     expect(JSON.stringify(spoofedExecuted.result)).not.toContain(uploadToken);
   });
 });
+
+describe("bookkeeping-failed MCP replays", () => {
+  it("replays saved MCP result without strict 409 after bookkeeping failure", async () => {
+    const { company, agent, run } = await createRunFixture(db);
+    const { application, connection, catalogEntry } = await createRemoteMcpToolFixture(db, company.id);
+    await db.insert(toolCatalogEntries).values({
+      companyId: company.id,
+      applicationId: application.id,
+      connectionId: connection.id,
+      entryKind: "tool",
+      name: "bookkeeping_test",
+      toolName: "bookkeeping_test",
+      riskLevel: "write",
+      status: "active",
+      versionHash: randomUUID(),
+      schemaHash: randomUUID(),
+    });
+    await db.insert(toolPolicies).values(readPolicyRow(company, "Allow write tools"));
+    // First execute succeeds, then we simulate bookkeeping failure
+    const session = await gateway.createSession(runSessionInput(company, agent, run));
+    await expect(gateway.executeTool({
+      sessionToken: session.token,
+      tool: catalogEntry.toolName,
+      parameters: { data: "test" },
+    })).resolves.toMatchObject({ status: "replayed", result: { data: "test" } });
+    // Now simulate bookkeeping failure by updating the tool invocation
+    const [invocation] = await db.select().from(toolInvocations).where(eq(toolInvocations.companyId, company.id));
+    await db.update(toolInvocations).set({ errorCode: "tool_execution_bookkeeping_failed", errorMessage: "bookkeeping failed after success" }).where(eq(toolInvocations.id, invocation.id));
+    // The tool should be replayed with its saved result, not a strict 409
+    const result = await gateway.executeTool({
+      sessionToken: session.token,
+      tool: catalogEntry.toolName,
+      parameters: { data: "test" },
+    });
+    expect(result.status).toBe("replayed");
+    expect(result.result).toEqual({ data: "test" });
+    expect(result.reasonCode).not.toBe("action_declined");  // should NOT be strict 409
+  }, 60_000);
+
+  it("records bookkeeping-failed errorCode on replay", async () => {
+    const { company, agent, run } = await createRunFixture(db);
+    const { application, connection, catalogEntry } = await createRemoteMcpToolFixture(db, company.id);
+    await db.insert(toolCatalogEntries).values({
+      companyId: company.id,
+      applicationId: application.id,
+      connectionId: connection.id,
+      entryKind: "tool",
+      name: "bookkeeping_test2",
+      toolName: "bookkeeping_test2",
+      riskLevel: "write",
+      status: "active",
+      versionHash: randomUUID(),
+      schemaHash: randomUUID(),
+    });
+    await db.insert(toolPolicies).values(readPolicyRow(company, "Allow write tools"));
+    const session = await gateway.createSession(runSessionInput(company, agent, run));
+    await expect(gateway.executeTool({
+      sessionToken: session.token,
+      tool: catalogEntry.toolName,
+      parameters: { data: "test2" },
+    })).resolves.toMatchObject({ status: "replayed", result: { data: "test2" } });
+    // Check the invocation has bookkeeping-failed errorCode
+    const [invocation] = await db.select().from(toolInvocations).where(eq(toolInvocations.companyId, company.id));
+    expect(invocation.errorCode).toBe("tool_execution_bookkeeping_failed");
+  }, 60_000);
+});
+});
