@@ -847,5 +847,4 @@ const support = await getEmbeddedPostgresTestSupport();
     expect(await completeLegacyPluginToolAccess(db)).toBe(1);
     for (const token of [f.a.token, f.b.token]) expect(await legacyNames(token)).toEqual([]);
   });
-
 });
