@@ -63,7 +63,8 @@ export async function unresolvedRecoveryToolInvocation(db: Db, input: {
       eq(toolInvocations.connectionId, input.connectionId), eq(toolInvocations.toolName, input.toolName),
       ne(toolInvocations.runId, input.runId),
       sql`${toolInvocations.riskLevel} is distinct from 'read'`,
-      unresolvedInvocationCondition(),
+      or(inArray(toolInvocations.status, ["executing", "failed", "timed_out"]),
+        eq(toolInvocations.errorCode, TOOL_EXECUTION_BOOKKEEPING_FAILED_CODE)),
       sql`${toolInvocations.startedAt} is not null`,
       sql`${heartbeatRuns.createdAt} < (select created_at from heartbeat_runs
         where id = ${input.runId} and company_id = ${input.companyId})`,

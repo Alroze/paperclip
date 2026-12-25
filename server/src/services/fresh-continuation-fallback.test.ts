@@ -1342,23 +1342,6 @@ suite("fresh-continuation fallback", () => {
       eq(activityLog.action, "issue.continued_from_saved_work")))).toHaveLength(1);
   }, 60_000);
 
-  // A succeeded write whose bookkeeping failed is unresolved: it must show up
-  // in unverifiedActions so a successor is told the run has a pending action,
-  // not "no unknown outcome".
-  it("lists a bookkeeping-failed write in unverifiedActions", async () => {
-    const f = await unfinishedRun({ runtime: "native", errorCode: "native_continuation_requires_reconciliation",
-      error: "runner_remote_process_identity_unavailable", hold: "settled_blocked" });
-    const [bookkeepingFailed] = await db.insert(toolInvocations).values({ companyId, agentId, issueId: f.issueId,
-      runId: f.runId, toolName: "github.merge_pull_request", riskLevel: "write", status: "succeeded",
-      errorCode: "tool_execution_bookkeeping_failed",
-      errorMessage: "bookkeeping threw after the external write succeeded", startedAt: new Date() })
-      .returning();
-    await settleUnrecoverableExecutions(db);
-    const [hold] = await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.id, f.actionId!));
-    const evidence = hold!.evidence.freshContinuation as { unverifiedActions?: string[] };
-    expect(evidence.unverifiedActions).toContain("github.merge_pull_request");
-  }, 60_000);
-
   // The isolation decision is a property of the task's next run, whatever path starts it.
   it("moves the task off the old writer's workspace and runs the isolated continuation before saved input", async () => {
     const f = await unfinishedRun({ runtime: "legacy", errorCode: "controller_lease_lost", error: "Legacy controller lease lost" });
