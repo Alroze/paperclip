@@ -49,7 +49,7 @@ async function settleUnknownApiReceipt(db: Db, input: { companyId: string; issue
  * protocols can reconcile through their existing owner instead. No transcript
  * assertion or new call/idempotency key clears an old uncertain operation. */
 export async function unresolvedRecoveryToolInvocation(db: Db, input: {
-  companyId: string; issueId: string; runId: string; connectionId: string;
+  companyId: string; issueId: string; runId: string; connectionId?: string | null;
   toolName: string; risk: string;
 }): Promise<string | null> {
   if (input.risk === "read") return null;
@@ -60,7 +60,9 @@ export async function unresolvedRecoveryToolInvocation(db: Db, input: {
     .innerJoin(heartbeatRuns, and(eq(heartbeatRuns.id, toolInvocations.runId),
       eq(heartbeatRuns.companyId, input.companyId)))
     .where(and(eq(toolInvocations.companyId, input.companyId), eq(toolInvocations.issueId, input.issueId),
-      eq(toolInvocations.connectionId, input.connectionId), eq(toolInvocations.toolName, input.toolName),
+      input.connectionId ? eq(toolInvocations.connectionId, input.connectionId)
+        : sql`${toolInvocations.connectionId} is null`,
+      eq(toolInvocations.toolName, input.toolName),
       ne(toolInvocations.runId, input.runId),
       sql`${toolInvocations.riskLevel} is distinct from 'read'`,
       unresolvedInvocationCondition(),

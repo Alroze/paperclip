@@ -15846,7 +15846,7 @@ export function createToolGatewayService(
       let effectiveParameters: unknown = requestedParameters;
       let effectiveArgumentsSummary = argumentValidation.summary;
 
-      if (session.runId && session.issueId && tool.connectionId && tool.risk !== "read" &&
+      if (session.runId && session.issueId && tool.risk !== "read" &&
           // This owner has an exact publication receipt/reconciliation protocol.
           !(tool.providerType === "paperclip_github_chat" &&
             (GITHUB_DURABLE_PUBLICATION_TOOLS as readonly string[]).includes(tool.upstreamToolName ?? ""))) {
@@ -16932,6 +16932,17 @@ export function createToolGatewayService(
           `Tool "${input.tool}" is not a plugin tool`,
           "tool_not_found",
         );
+      }
+
+      // Recovery fence for plugin tools (same condition as executeTool)
+      if (input.runContext.runId && context.issueId && tool.risk !== "read") {
+        const unresolved = await unresolvedRecoveryToolInvocation(db, {
+          companyId: input.runContext.companyId, issueId: context.issueId, runId: input.runContext.runId,
+          connectionId: tool.connectionId, toolName: tool.name, risk: tool.risk,
+        });
+        if (unresolved) throw new ToolGatewayHttpError(409,
+          "A previous operation has an unconfirmed outcome. Reconcile it before repeating this operation; reads and independent work remain available.",
+          "recovery_effect_outcome_unresolved", { invocationId: unresolved });
       }
 
       const requestedParameters = input.parameters ?? {};
