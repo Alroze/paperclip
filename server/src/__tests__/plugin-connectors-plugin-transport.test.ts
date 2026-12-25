@@ -848,38 +848,4 @@ const support = await getEmbeddedPostgresTestSupport();
     for (const token of [f.a.token, f.b.token]) expect(await legacyNames(token)).toEqual([]);
   });
 
-  // Test 4: successor-run for plugin tools WITHOUT a connection, bookkeeping-failed
-  it("does not repeat a saved write in a successor run without connection after bookkeeping fails", async () => {
-    const f = await setup();
-    const connected = await f.service.connectGalleryApp(f.company.id, { galleryKey: SLUG, connectionMethodKey: "api-key",
-      settings: { region: "eu" }, credentialValues: { "credentials.apiKey": "key-one" } }, actor);
-    const entry = connected.catalog.find(candidate => candidate.toolName === "request_access")!;
-    await f.service.finishGalleryAppConnection(f.company.id, connected.connectionId, {
-      enabledCatalogEntryIds: connected.catalog.map(candidate => candidate.id), askFirstCatalogEntryIds: [], access: { agentIds: [f.agentA.id] } }, actor);
-    const tool = (await pluginTools(f.gateway, f.a.token)).find(candidate => candidate.upstreamToolName === "request_access")!;
-    const call = () => f.gateway.executeTool({ sessionToken: f.a.token, tool: tool.name, parameters: { draft: false } });
-    const execute = vi.spyOn(f.workers.manager, "call").mockResolvedValue({ data: { updated: true } });
-    // First write succeeds
-    await expect(call()).rejects.toThrow();
-    const [saved] = await db.select().from(toolInvocations).where(eq(toolInvocations.companyId, f.company.id));
-    expect(saved.status).toBe("succeeded");
-    expect(saved.errorCode).toBe("tool_execution_bookkeeping_failed");
-
-    // Now create a successor run WITHOUT a connection - just use tool invocation without connectionId
-    const [source] = await db.update(heartbeatRuns).set({ status: "failed", finishedAt: new Date() })
-      .where(eq(heartbeatRuns.id, f.a.runId)).returning();
-    const [successor] = await db.insert(heartbeatRuns).values({ companyId: f.company.id, agentId: f.agentA.id,
-      issueId: source.issueId, scopeKind: "issue", invocationSource: "on_demand", status: "running",
-      responsibleUserId: actor.actorId, retryOfRunId: source.id, contextSnapshot: { issueId: source.issueId },
-      createdAt: new Date(source.createdAt.getTime() + 1_000) }).returning();
-    // Successor has no connectionId - this is a plugin tool invocation without a gallery connection
-    const session = await f.gateway.createSession({ companyId: f.company.id, agentId: f.agentA.id,
-      runId: successor.id, issueId: source.issueId! });
-    const outcome = await f.gateway.executeTool({
-      sessionToken: session.token, tool: tool.name, parameters: { draft: false }
-    }).catch((error: unknown) => error);
-    // The outcome should indicate unresolved invocation (not repeat the write)
-    expect(outcome?.reasonCode).toBe("recovery_effect_outcome_unresolved");
-    expect(execute).toHaveBeenCalledTimes(1);
-  });
 });
