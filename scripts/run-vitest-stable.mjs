@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -494,21 +494,83 @@ function isolatedTestEnv() {
 async function runVitest(args, label, exactFiles = false) {
   console.log(`\n[test:run] ${label}`);
   const isolated = isolatedTestEnv();
-  const { env } = isolated;
-  await new Promise((resolve, reject) => {
-    const command = exactFiles ? process.execPath : "pnpm";
-    const prefix = exactFiles ? [path.join(scriptsDir, "ci/run-selected-vitest.mjs")] : ["exec", "vitest", "run"];
-    const child = spawn(command, [...prefix, ...sourceOnlyVitestArgs, ...vitestRetryArgs(), ...args], {
-      cwd: repoRoot,
-      env: invocationEnv("vitest", env),
-      stdio: "inherit",
+  const { env, testRoot } = isolated;
+  try {
+    await new Promise((resolve, reject) => {
+      const command = exactFiles ? process.execPath : "pnpm";
+      const prefix = exactFiles ? [path.join(scriptsDir, "ci/run-selected-vitest.mjs")] : ["exec", "vitest", "run"];
+      const child = spawn(command, [...prefix, ...sourceOnlyVitestArgs, ...vitestRetryArgs(), ...args], {
+        cwd: repoRoot,
+        env: invocationEnv("vitest", env),
+        stdio: "inherit",
+      });
+      child.once("error", reject);
+      child.once("close", (code, signal) => {
+        if (code === 0) resolve();
+        else reject(new Error(`${label} failed (${signal ?? code})`));
+      });
     });
-    child.once("error", reject);
-    child.once("close", (code, signal) => {
-      if (code === 0) resolve();
-      else reject(new Error(`${label} failed (${signal ?? code})`));
-    });
-  });
+  } finally {
+    removeTestRoot(testRoot);
+  }
+}
+
+// Best effort: a leftover directory must not fail a passing run or replace the
+// error of a failing one.
+//
+// A suite can leave a non-empty directory with mode 0555 under the root. Removing
+// its children then fails with EACCES, so on a permission error every directory
+// is made writable and the removal is tried once more. Mirrors removeTestHome in
+// tests/helpers/remove-test-home.ts.
+function removeTestRoot(testRoot) {
+  const options = { recursive: true, force: true, maxRetries: 8, retryDelay: 50 };
+  try {
+    try {
+      rmSync(testRoot, options);
+    } catch (error) {
+      const permissionError = isPermissionError(error);
+      if (!permissionError && error?.code !== "ENOTEMPTY") throw error;
+      const restored = makeDirectoriesWritable(testRoot);
+      if (!permissionError && !restored) throw error;
+      rmSync(testRoot, options);
+    }
+  } catch (error) {
+    console.warn(`[test:run] could not remove ${testRoot}: ${error.message}`);
+  }
+}
+
+function isPermissionError(error) {
+  return error?.code === "EACCES" || error?.code === "EPERM";
+}
+
+// Owner read, write and search: enough to list and unlink the children. A
+// symlink is not followed, so nothing outside the root is touched.
+function makeDirectoriesWritable(directory) {
+  let stat;
+  try {
+    stat = lstatSync(directory);
+  } catch {
+    return false;
+  }
+  if (!stat.isDirectory()) return false;
+  let restored = false;
+  if ((stat.mode & 0o700) !== 0o700) {
+    try {
+      chmodSync(directory, stat.mode | 0o700);
+      restored = true;
+    } catch {
+    }
+  }
+  let entries;
+  try {
+    entries = readdirSync(directory, { withFileTypes: true });
+  } catch {
+    return restored;
+  }
+  for (const entry of entries) {
+    if (entry.isDirectory() && makeDirectoriesWritable(path.join(directory, entry.name))) restored = true;
+  }
+  return restored;
 }
 
 function selectChatSuites(shardIndex = null, shardCount = null) {

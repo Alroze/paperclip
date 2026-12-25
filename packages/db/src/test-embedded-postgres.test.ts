@@ -371,6 +371,52 @@ describeWithPostgres("startEmbeddedPostgresTestDatabase template path", () => {
       await database.cleanup();
     }
     expect(fs.statSync(templateDir).mtimeMs).toBeGreaterThan(Date.now() - 60 * 1000);
+
+    // This process has already resolved the path, so only the copy can
+    // refresh the timestamp now.
+    fs.utimesSync(templateDir, old, old);
+    const later = await startEmbeddedPostgresTestDatabase("paperclip-template-touch-");
+    await later.cleanup();
+    expect(lastStartMode()).toBe("template");
+    expect(fs.statSync(templateDir).mtimeMs).toBeGreaterThan(Date.now() - 60 * 1000);
+  });
+
+  it("prunes templates idle for more than a day when it publishes a new one", { timeout: EMBEDDED_POSTGRES_TEST_TIMEOUT_MS }, async () => {
+    delete process.env.PAPERCLIP_TEST_POSTGRES_TEMPLATE;
+    const scratch = useScratchTmpdir("paperclip-template-prune-");
+    const rename = fs.renameSync;
+    try {
+      const rootDir = templateRootDir();
+      fs.mkdirSync(rootDir, { mode: 0o700 });
+      const hoursAgo = (hours: number) => new Date(Date.now() - hours * 60 * 60 * 1000);
+      const idleFor = (name: string, hours: number) => {
+        const dir = path.join(rootDir, name);
+        fs.mkdirSync(dir, { mode: 0o700 });
+        fs.utimesSync(dir, hoursAgo(hours), hoursAgo(hours));
+        return dir;
+      };
+      const stale = idleFor("stale", 25);
+      const recent = idleFor("recent", 23);
+      const reused = idleFor("reused", 25);
+      // Another process copies `reused` after the pruner has read its age.
+      fs.renameSync = (from, to) => {
+        if (from === reused) fs.utimesSync(reused, new Date(), new Date());
+        rename(from, to);
+      };
+
+      resetTemplateState();
+      const database = await startEmbeddedPostgresTestDatabase("paperclip-template-prune-copy-");
+      await database.cleanup();
+      expect(lastStartMode()).toBe("template");
+      expect(fs.existsSync(stale)).toBe(false);
+      expect(fs.readdirSync(rootDir).sort()).toEqual(
+        [computeEmbeddedPostgresTemplateKey(), "recent", "reused"].sort(),
+      );
+      expect(fs.existsSync(recent)).toBe(true);
+    } finally {
+      fs.renameSync = rename;
+      scratch.restore();
+    }
   });
 
   it("rebuilds the template when it was pruned after this process resolved it", { timeout: EMBEDDED_POSTGRES_TEST_TIMEOUT_MS }, async () => {
@@ -396,6 +442,42 @@ describeWithPostgres("startEmbeddedPostgresTestDatabase template path", () => {
       expect(lastStartMode()).toBe("template");
       expect(isUsableTemplate(templateDir)).toBe(true);
     } finally {
+      scratch.restore();
+    }
+  });
+
+  it("falls back to a fresh cluster when the template is renamed mid-copy", { timeout: EMBEDDED_POSTGRES_TEST_TIMEOUT_MS }, async () => {
+    delete process.env.PAPERCLIP_TEST_POSTGRES_TEMPLATE;
+    const scratch = useScratchTmpdir("paperclip-template-renamed-");
+    const copy = fs.cpSync;
+    try {
+      resetTemplateState();
+      const templateDir = path.join(templateRootDir(), computeEmbeddedPostgresTemplateKey());
+      let renamed = false;
+      // Rename the template from inside the copy, as a concurrent pruner could.
+      // Only a copy with a filter is interrupted: without one, Node can abort
+      // the whole test process instead of throwing.
+      fs.cpSync = (source, destination, options) => {
+        const filter = options?.filter;
+        if (source !== templateDir || !filter) return copy(source, destination, options);
+        copy(source, destination, {
+          ...options,
+          filter: (from, to) => {
+            if (!renamed && from !== templateDir) {
+              renamed = true;
+              fs.renameSync(templateDir, `${templateDir}.gone`);
+            }
+            return filter(from, to);
+          },
+        });
+      };
+
+      const database = await startEmbeddedPostgresTestDatabase("paperclip-template-renamed-copy-");
+      await database.cleanup();
+      expect(renamed).toBe(true);
+      expect(lastStartMode()).toBe("fresh");
+    } finally {
+      fs.cpSync = copy;
       scratch.restore();
     }
   });
