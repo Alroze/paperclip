@@ -498,6 +498,15 @@ function isMaxTurnExhaustionRun(
 const SANDBOX_PROVIDER_PLUGIN_NOT_READY_RE =
   /sandbox provider "([^"]*)" is installed via plugin "([^"]*)", but that plugin is currently (error|disabled|upgrade_pending)\b/i;
 
+function cleanedUpAfterTerminalResult(resultJson: Record<string, unknown> | null | undefined) {
+  const evidence = resultJson?.unmanagedBackgroundTask;
+  if (!evidence || typeof evidence !== "object" || Array.isArray(evidence)) return false;
+  const record = evidence as Record<string, unknown>;
+  return record.kind === "terminal_result_cleanup" &&
+    record.terminalResultSeen === true &&
+    record.forceKilled === false;
+}
+
 export function parseSandboxProviderPluginNotReadyFailureMessage(
   value: unknown,
 ): { provider: string; pluginKey: string; pluginStatus: string } | null {
@@ -710,9 +719,9 @@ export function createHeartbeatRunCompletion(db: Db, dependencies: HeartbeatRunC
     } else if (adapterResult.resultJson?.status === "cancelled") {
       outcome = "cancelled";
     } else if (
-      (adapterResult.exitCode ?? 0) === 0 &&
+      (((adapterResult.exitCode ?? 0) === 0 && !adapterResult.signal) ||
+        cleanedUpAfterTerminalResult(adapterResult.resultJson)) &&
       !adapterResult.errorMessage &&
-      !adapterResult.signal &&
       !processCancellation?.failed
     ) {
       outcome = "succeeded";
