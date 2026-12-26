@@ -120,15 +120,6 @@ const pluginJobOverrideSchema = z.object({
   { message: "Provide schedule and/or paused, or reset: true on its own" },
 );
 
-const pluginJobOverrideSchema = z.object({
-  schedule: z.string().max(200).optional(),
-  paused: z.boolean().optional(),
-  reset: z.literal(true).optional(),
-}).strict().refine(
-  (value) => value.reset ? value.schedule === undefined && value.paused === undefined : value.schedule !== undefined || value.paused !== undefined,
-  { message: "Provide schedule and/or paused, or reset: true on its own" },
-);
-
 /**
  * Floor: when the hosting operator hides the Plugins settings surface
  * (`instance.plugins` in PAPERCLIP_HIDDEN_SETTINGS), plugin lifecycle and
