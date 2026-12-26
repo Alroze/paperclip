@@ -2,7 +2,7 @@ import { isPluginWorkspaceReplay } from "./plugin-workspace-replay-context.js";
 import { withPluginInteractionOrigin } from "./plugin-interaction-context.js";
 import { pluginIdleManifestGeneration, type IdlePluginCatalogEntry } from "./plugin-idle-catalog.js";
 import { createHash, randomUUID } from "node:crypto";
-import { PluginWorkerUnavailableError } from "./plugin-worker-unavailable-error.js";
+import { markPluginCallNotSent, PluginWorkerUnavailableError } from "./plugin-worker-unavailable-error.js";
 /**
  * PluginWorkerManager — spawns and manages out-of-process plugin worker child
  * processes, routes JSON-RPC 2.0 calls over stdio, and handles lifecycle
@@ -3930,13 +3930,13 @@ export function createPluginWorkerHandle(
     const rpcPromise = new Promise<HostToWorkerMethods[M][1]>((resolve, reject) => {
       if (startupContextId && startupRetirements.has(startupContextId)) {
         onWorkerSettled?.();
-        reject(new Error("Plugin startup group is retiring"));
+        reject(markPluginCallNotSent(new Error("Plugin startup group is retiring")));
         return;
       }
       const idleControl = method === "prepareIdleSleep" || method === "releaseIdleSleep";
       if (!idleControl && method !== "shutdown" && idleSleepHeld()) {
         onWorkerSettled?.();
-        reject(new Error("Plugin is held for idle sleep"));
+        reject(markPluginCallNotSent(new Error("Plugin is held for idle sleep")));
         return;
       }
       if (!childProcess?.stdin?.writable) {

@@ -28,3 +28,20 @@ export function findPluginWorkerUnavailableError(error: unknown): PluginWorkerUn
   }
   return null;
 }
+
+const callsNotSent = new WeakSet<object>();
+
+/**
+ * Record that a plugin call failed before its request was sent. Only the code
+ * that refuses the call may say so; it is never inferred from a message.
+ */
+export function markPluginCallNotSent<T>(error: T): T {
+  if (error && typeof error === "object") callsNotSent.add(error);
+  return error;
+}
+
+/** True only on positive proof that the plugin never received the call. */
+export function isPluginCallNotSent(error: unknown): boolean {
+  return error instanceof PluginWorkerUnavailableError
+    || (!!error && typeof error === "object" && callsNotSent.has(error));
+}

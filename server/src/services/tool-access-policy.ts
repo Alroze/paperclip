@@ -3209,7 +3209,24 @@ export function toolAccessPolicyService(db: Pick<Db, "select" | "insert" | "upda
       : unscopedIdempotencyKey;
     if (idempotencyKey) {
       const existing = await findInvocationByKey(input.companyId, idempotencyKey);
-      if (existing) return { invocation: existing, replayed: true, actionRequest: null };
+      if (existing) {
+        // Release only a plugin key whose call is proven to have had no effect.
+        // Calls that never reached the plugin released theirs when they failed.
+        const retryable = ["paperclip_plugin", "paperclip_plugin_connection"].includes(existing.providerType ?? "")
+          && !existing.resultHash && (existing.status === "failed" && existing.errorCode === "plugin_tool_refused"
+          || !existing.startedAt && existing.approvalState === "not_required" && ["denied", "rate_limited"].includes(existing.status));
+        if (!retryable) return { invocation: existing, replayed: true, actionRequest: null };
+        // The key may move to a later run, but never to different work.
+        if (input.request.idempotencyKey && (existing.argumentsHash !== argumentsHash || existing.toolName !== ctx.toolName
+          || existing.actorType !== ctx.actorType || existing.actorId !== ctx.actorId || existing.agentId !== ctx.agentId
+          || existing.connectionId !== ctx.connectionId || existing.catalogEntryId !== ctx.catalogEntryId)) {
+          throw conflict("Idempotency key belongs to another request", { reasonCode: "run_tool_idempotency_conflict" });
+        }
+        await db.update(toolInvocations).set({ idempotencyKey: null }).where(and(
+          eq(toolInvocations.id, existing.id), eq(toolInvocations.status, existing.status),
+          eq(toolInvocations.idempotencyKey, idempotencyKey),
+        ));
+      }
     }
     const unattributedEarlierOperation = () => conflict(
       "An earlier operation with this request cannot be attributed to the person who opened this session. Reconcile it before retrying; use a new explicit idempotency key only for an intentional new operation.",
@@ -3279,7 +3296,9 @@ export function toolAccessPolicyService(db: Pick<Db, "select" | "insert" | "upda
           : "denied";
     const [invocation] = await db.insert(toolInvocations).values({
       companyId: ctx.companyId,
-      idempotencyKey: recordOptions?.claimIdempotencyKey === false ? null : idempotencyKey,
+      idempotencyKey: recordOptions?.claimIdempotencyKey === false
+        || (["paperclip_plugin", "paperclip_plugin_connection"].includes(ctx.providerType ?? "") && ["denied", "rate_limited"].includes(status))
+        ? null : idempotencyKey,
       actorType: ctx.actorType,
       actorId: ctx.actorId,
       agentId: ctx.agentId,

@@ -367,6 +367,7 @@ export function formatAssignedToolGatewayError(error: unknown): unknown {
     error.status < 400 ||
     error.status >= 500 ||
     error.reasonCode === "tool_error" ||
+    error.reasonCode === "plugin_tool_refused" ||
     !STABLE_GATEWAY_REASON_CODE.test(error.reasonCode)
   ) {
     return error;
@@ -894,7 +895,7 @@ export async function executeAssignedAction(
   try {
     result = await execute();
   } catch (error) {
-    if (error instanceof ToolGatewayHttpError && error.reasonCode === "tool_error") {
+    if (error instanceof ToolGatewayHttpError && (error.reasonCode === "tool_error" || error.reasonCode === "plugin_tool_refused")) {
       throw toolReportedError({
         toolCode: typeof error.details.toolCode === "string" ? error.details.toolCode : undefined,
         retryable: error.details.retryable === true,

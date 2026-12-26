@@ -38,6 +38,7 @@ import { requestTaskRetry } from "./task-retry.js";
 import { terminalizeLegacyExecution } from "./legacy-execution-recovery.js";
 import { sharedContinuationAttempts } from "./recovery/continuation-ledger.js";
 import { taskAutomaticAttempts } from "./recovery/task-automatic-attempts.js";
+import { uncertainExternalAction } from "./workspace-recovery-fallback.js";
 
 const support = await getEmbeddedPostgresTestSupport();
 const suite = support.supported ? describe : describe.skip;
@@ -1340,6 +1341,40 @@ suite("fresh-continuation fallback", () => {
     expect((hold!.evidence.executionReconciliation as Record<string, string>).outcomeEvidence).toContain("github.merge_pull_request");
     expect(await db.select().from(activityLog).where(and(eq(activityLog.entityId, f.issueId),
       eq(activityLog.action, "issue.continued_from_saved_work")))).toHaveLength(1);
+  }, 60_000);
+
+  // Test 1: A succeeded write whose bookkeeping failed is unresolved:
+  // it must show up in unverifiedActions so a successor is told the run has a pending action,
+  // not "no unknown outcome".
+  it("lists a bookkeeping-failed write in unverifiedActions", async () => {
+    const f = await unfinishedRun({ runtime: "native", errorCode: "native_continuation_requires_reconciliation",
+      error: "runner_remote_process_identity_unavailable", hold: "settled_blocked" });
+    const [bookkeepingFailed] = await db.insert(toolInvocations).values({ companyId, agentId, issueId: f.issueId,
+      runId: f.runId, toolName: "github.merge_pull_request", riskLevel: "write", status: "succeeded",
+      errorCode: "tool_execution_bookkeeping_failed",
+      errorMessage: "bookkeeping threw after the external write succeeded", startedAt: new Date() })
+      .returning();
+    await settleUnrecoverableExecutions(db);
+    const [hold] = await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.id, f.actionId!));
+    const evidence = hold!.evidence.freshContinuation as { unverifiedActions?: string[] };
+    expect(evidence.unverifiedActions).toContain("github.merge_pull_request");
+  }, 60_000);
+
+  // Test 2: A succeeded write with bookkeeping-failed is unresolved:
+  // uncertainExternalAction returns true so the fallback refuses.
+  // uncertainExternalAction is exported for testing seam.
+  it("refuses the fallback with external_action_uncertain for bookkeeping-failed write", async () => {
+    const f = await unfinishedRun({ runtime: "native", errorCode: "native_continuation_requires_reconciliation",
+      error: "runner_remote_process_identity_unavailable", hold: "settled_blocked" });
+    const [bookkeepingFailed] = await db.insert(toolInvocations).values({ companyId, agentId, issueId: f.issueId,
+      runId: f.runId, toolName: "github.merge_pull_request", riskLevel: "write", status: "succeeded",
+      errorCode: "tool_execution_bookkeeping_failed",
+      errorMessage: "bookkeeping threw after the external write succeeded", startedAt: new Date() })
+      .returning();
+    await settleUnrecoverableExecutions(db);
+    const run = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, f.runId));
+    const uncertain = await uncertainExternalAction(db, run[0]!);
+    expect(uncertain).toBe(true);
   }, 60_000);
 
   // The isolation decision is a property of the task's next run, whatever path starts it.

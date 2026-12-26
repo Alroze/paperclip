@@ -6,7 +6,20 @@ import { recoveryRunAncestry } from "./recovery-run-ancestry.js";
 const record = (value: unknown): Record<string, unknown> =>
   value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
 
+/** The external write succeeded but later bookkeeping (audit, tool-call event,
+ * delivery marking) threw. The row stays `succeeded` so same-run replay returns
+ * the saved result, while the recovery fence treats it as unresolved. */
+export const TOOL_EXECUTION_BOOKKEEPING_FAILED_CODE = "tool_execution_bookkeeping_failed";
+
 export const RUNNER_API_COMPLETED_ACTION = "runner.api_completed";
+
+/** An external write whose outcome is still unknown: still in flight, failed,
+ * timed out, or succeeded while later bookkeeping threw. Shared by the two
+ * recovery fallback checks so the bookkeeping-failed fence matches everywhere. */
+export function unresolvedInvocationCondition() {
+  return or(inArray(toolInvocations.status, ["executing", "failed", "timed_out"]),
+    eq(toolInvocations.errorCode, TOOL_EXECUTION_BOOKKEEPING_FAILED_CODE));
+}
 
 const UNKNOWN_API_OUTCOME = { ok: false, status: null, error: "api_outcome_unknown", outcome: "unknown",
   guidance: "An earlier attempt of this operation may already have applied. Read the current state, and do not repeat the change if it is already there. Independent work and reads remain available." };
@@ -36,7 +49,7 @@ async function settleUnknownApiReceipt(db: Db, input: { companyId: string; issue
  * protocols can reconcile through their existing owner instead. No transcript
  * assertion or new call/idempotency key clears an old uncertain operation. */
 export async function unresolvedRecoveryToolInvocation(db: Db, input: {
-  companyId: string; issueId: string; runId: string; connectionId: string;
+  companyId: string; issueId: string; runId: string; connectionId?: string | null;
   toolName: string; risk: string;
 }): Promise<string | null> {
   if (input.risk === "read") return null;
@@ -47,10 +60,12 @@ export async function unresolvedRecoveryToolInvocation(db: Db, input: {
     .innerJoin(heartbeatRuns, and(eq(heartbeatRuns.id, toolInvocations.runId),
       eq(heartbeatRuns.companyId, input.companyId)))
     .where(and(eq(toolInvocations.companyId, input.companyId), eq(toolInvocations.issueId, input.issueId),
-      eq(toolInvocations.connectionId, input.connectionId), eq(toolInvocations.toolName, input.toolName),
+      input.connectionId ? eq(toolInvocations.connectionId, input.connectionId)
+        : sql`${toolInvocations.connectionId} is null`,
+      eq(toolInvocations.toolName, input.toolName),
       ne(toolInvocations.runId, input.runId),
       sql`${toolInvocations.riskLevel} is distinct from 'read'`,
-      inArray(toolInvocations.status, ["executing", "failed", "timed_out"]),
+      unresolvedInvocationCondition(),
       sql`${toolInvocations.startedAt} is not null`,
       sql`${heartbeatRuns.createdAt} < (select created_at from heartbeat_runs
         where id = ${input.runId} and company_id = ${input.companyId})`,

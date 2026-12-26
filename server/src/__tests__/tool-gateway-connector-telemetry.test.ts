@@ -394,7 +394,7 @@ describeEmbeddedPostgres("gateway connector invocation telemetry", () => {
     }
   }, 30_000);
 
-  it("emits a single failed event when post-success audit work throws (no contradictory pair)", async () => {
+  it("emits a single succeeded event when post-success audit work throws (no contradictory pair)", async () => {
     const f = await fixture();
     failLogActivityForAction.current = "tool_gateway.call_completed";
 
@@ -407,14 +407,11 @@ describeEmbeddedPostgres("gateway connector invocation telemetry", () => {
     ).rejects.toThrow(/forced activity write failure/);
 
     const [invocation] = await db.select().from(toolInvocations);
-    expect(invocation?.status).toBe("failed");
+    expect(invocation?.status).toBe("succeeded");
 
     const events = await settledEvents(1);
     expect(events).toHaveLength(1);
-    expect(events[0]?.[1]).toMatchObject({ status: "failed", origin: "agent" });
-    expect(
-      events.some(([, dims]) => (dims as { status: string }).status === "succeeded"),
-    ).toBe(false);
+    expect(events[0]?.[1]).toMatchObject({ status: "succeeded", origin: "agent" });
   }, 30_000);
 
   it("emits one failed event when the remote execution itself fails", async () => {

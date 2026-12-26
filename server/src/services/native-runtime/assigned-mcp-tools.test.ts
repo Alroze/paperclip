@@ -11,6 +11,7 @@ import {
   ASSIGNED_SCHEMA_ADMISSION_CACHE_ENTRIES, ASSIGNED_SCHEMA_LISTING_BUDGET_BYTES, assignedSchemaAdmissionCacheSize,
   createAssignedMcpTools, getAssignedMcpGateway, PAPERCLIP_REFUSAL_MAX_CHARACTERS, registerAssignedMcpGateway,
   RUNNER_TOOL_DESCRIPTION_MAX_BYTES,
+  formatAssignedToolGatewayError,
 } from "./assigned-mcp-tools.js";
 import { admitToolInputSchema, runnerCodexDynamicToolsFit } from "../../vendor/paperclip-runner/index.js";
 import { startOpenCodeMcpBridge } from "../../vendor/paperclip-runner/testing.js";
@@ -743,6 +744,23 @@ describe("assigned MCP runner tools", () => {
     f.executeTool.mockRejectedValue(error);
     const assigned = await createAssignedMcpTools(f);
     await expect(assigned.execute({ tool: assigned.definitions()[0]!.name as string, arguments: {} })).rejects.toBe(error);
+  });
+
+  it("wraps plugin_tool_refused the same as tool_error through executeAssignedAction", async () => {
+    const f = fixture([descriptor("recall")]);
+    const refused = new ToolGatewayHttpError(422, "Plugin refused execution", "plugin_tool_refused", {
+      toolCode: "plugin_tool_code",
+      paperclipRefusal: "The plugin tool refused.",
+    });
+    f.executeTool.mockRejectedValueOnce(refused);
+    const assigned = await createAssignedMcpTools(f);
+    await expect(
+      assigned.execute({ tool: assigned.definitions()[0]!.name as string, arguments: {} }),
+    ).rejects.toMatchObject({
+      status: 422,
+      reasonCode: "tool_error",
+      message: "plugin_tool_code: The plugin tool refused.",
+    });
   });
 
   it.each([

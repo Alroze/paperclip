@@ -249,7 +249,7 @@ async function handleMcpGatewayProtocol(
       // Provider tool failures are MCP tool results, not successful calls or
       // protocol errors. The service has already recorded the failed invocation.
       if (req.body?.method === "tools/call" &&
-          (err.reasonCode === "tool_error" || isGitHubAccessErrorCode(err.reasonCode))) {
+          (err.reasonCode === "tool_error" || err.reasonCode === "plugin_tool_refused" || isGitHubAccessErrorCode(err.reasonCode))) {
         res.json({
           jsonrpc: "2.0",
           id,

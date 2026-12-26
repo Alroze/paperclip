@@ -1278,6 +1278,44 @@ describe("durable task Retry admission", () => {
     expect(await unresolvedRecoveryToolInvocation(db, { ...call, risk: "read" })).toBeNull();
   });
 
+  it("fences a succeeded write whose bookkeeping failed, so a recovery run does not repeat it", async () => {
+    const { input, retry, automatic } = await automaticSuccessorOfTaskRetry();
+    const [application] = await db.insert(toolApplications).values({ companyId: input.companyId,
+      name: "Test API", type: "rest_api" }).returning();
+    const [connection] = await db.insert(toolConnections).values({ companyId: input.companyId, applicationId: application.id,
+      name: "Test API", uid: randomUUID(), transport: "rest_api" }).returning();
+    const [invocation] = await db.insert(toolInvocations).values({ companyId: input.companyId, issueId: input.issueId,
+      runId: retry.id, connectionId: connection.id, toolName: "create_project", riskLevel: "write",
+      status: "succeeded", errorCode: "tool_execution_bookkeeping_failed",
+      errorMessage: "bookkeeping threw after the external write succeeded", startedAt: new Date() }).returning();
+    const call = { companyId: input.companyId, issueId: input.issueId, runId: automatic.id,
+      connectionId: connection.id, toolName: "create_project", risk: "write" };
+    // A recovery run must not re-execute this write; the fence matches it.
+    expect(await unresolvedRecoveryToolInvocation(db, call)).toBe(invocation.id);
+    expect(await unresolvedRecoveryToolInvocation(db, { ...call, risk: "read" })).toBeNull();
+  });
+
+  it.each(["another tool", "a newer run"] as const)("does not fence a write for a row from %s", async other => {
+    const { input, retry, automatic } = await automaticSuccessorOfTaskRetry();
+    const [application] = await db.insert(toolApplications).values({ companyId: input.companyId,
+      name: "Test API", type: "rest_api" }).returning();
+    const [connection] = await db.insert(toolConnections).values({ companyId: input.companyId, applicationId: application.id,
+      name: "Test API", uid: randomUUID(), transport: "rest_api" }).returning();
+    let priorRunId = retry.id;
+    if (other === "a newer run") {
+      const [newer] = await db.insert(heartbeatRuns).values({ companyId: input.companyId, issueId: input.issueId,
+        agentId: retry.agentId, status: "running", createdAt: new Date(Date.now() + 60_000) }).returning();
+      priorRunId = newer.id;
+    }
+    await db.insert(toolInvocations).values({ companyId: input.companyId, issueId: input.issueId, runId: priorRunId,
+      connectionId: connection.id, riskLevel: "write", startedAt: new Date(),
+      ...(other === "a newer run"
+        ? { toolName: "create_project", status: "executing" }
+        : { toolName: "delete_project", status: "succeeded", errorCode: "tool_execution_bookkeeping_failed" }) });
+    expect(await unresolvedRecoveryToolInvocation(db, { companyId: input.companyId, issueId: input.issueId,
+      runId: automatic.id, connectionId: connection.id, toolName: "create_project", risk: "write" })).toBeNull();
+  });
+
   it("retires a deferred Retry when newer work appears while dispatch waits for the issue lock", async () => {
     const input = { ...await seed(), actorId: "local-board", actorSource: "local_implicit" };
     await instanceSettingsService(db).updateExperimental({ enableNativeRunner: true });
