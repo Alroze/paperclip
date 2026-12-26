@@ -781,7 +781,82 @@ export function buildHostServices(
   // trip the local-implicit / instance-admin bypasses inside the predicate. In
   // "off"/"shadow" modes these helpers are pass-through, matching every other
   // enforcement surface so the enforce flip stays the single behavioral switch.
-  const pluginIssuePrivacyActor: AuthorizationActor = { type: "none" };
+  //
+  // Agent-acting plugins (2026-12-26): a plugin that acts for an agent may see
+  // the private issues that agent can already see, and nothing more.
+  //  - Inside a host-issued agent invocation (an agent tool call, or an action
+  //    whose actor is an agent) the host already knows the agent from the
+  //    invocation scope (runContext/actorContext, never from the worker); it is
+  //    exposed here via currentPluginInteractionOrigin(). Every issue-privacy
+  //    decision in that call uses the invoking agent, narrowed by the run's
+  //    responsible user exactly as the agent's own run token is.
+  //  - Background work (jobs, timers) has no invocation. There the plugin may
+  //    name an `actingAgentId` on issues.get/list/createComment/requestWakeup(s).
+  //    The host accepts it only for a non-terminated agent of the same company,
+  //    and the issue must then pass canActorReadIssuePrivacy as that agent.
+  //  - Without either, the plugin stays a non-member principal (actor "none").
+  const pluginIssuePrivacyNoneActor: AuthorizationActor = { type: "none" };
+  const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const loadActingAgent = async (companyId: string, agentId: string) => {
+    if (!UUID_PATTERN.test(agentId)) return null;
+    const [row] = await db
+      .select({ id: agentsTable.id, companyId: agentsTable.companyId, status: agentsTable.status })
+      .from(agentsTable)
+      .where(and(eq(agentsTable.id, agentId), eq(agentsTable.companyId, companyId)))
+      .limit(1);
+    if (!row || row.status === "terminated") return null;
+    return row;
+  };
+  const readActingAgentId = (value: unknown): string | null => {
+    if (value === undefined || value === null) return null;
+    if (typeof value !== "string" || value.trim().length === 0) {
+      throw new Error("actingAgentId must be a non-empty agent id");
+    }
+    return value.trim();
+  };
+  /**
+   * Resolve the privacy actor for a plugin issue operation in `companyId`.
+   * Throws when an explicit `actingAgentId` is invalid, belongs to another
+   * company, is terminated, or differs from the agent of the current
+   * invocation (a plugin inside one agent's call can never borrow another
+   * agent's visibility).
+   */
+  const resolvePluginIssuePrivacyActor = async (
+    companyId: string,
+    actingAgentIdInput?: unknown,
+  ): Promise<AuthorizationActor> => {
+    const requestedAgentId = readActingAgentId(actingAgentIdInput);
+    const origin = currentPluginInteractionOrigin();
+    if (requestedAgentId && origin && origin.agentId !== requestedAgentId) {
+      throw new Error("actingAgentId must match the agent of the current invocation");
+    }
+    const invokingAgentId = origin && origin.companyId === companyId ? origin.agentId : null;
+    const agentId = requestedAgentId ?? invokingAgentId;
+    if (!agentId) return pluginIssuePrivacyNoneActor;
+    const agent = await loadActingAgent(companyId, agentId);
+    if (!agent) {
+      if (requestedAgentId) throw new Error("Acting agent not found or not active in this company");
+      return pluginIssuePrivacyNoneActor;
+    }
+    let onBehalfOfUserId: string | null = null;
+    const runId = invokingAgentId === agentId && origin?.runId && UUID_PATTERN.test(origin.runId) ? origin.runId : null;
+    if (runId) {
+      const [run] = await db
+        .select({ responsibleUserId: heartbeatRuns.responsibleUserId })
+        .from(heartbeatRuns)
+        .where(and(eq(heartbeatRuns.id, runId), eq(heartbeatRuns.companyId, companyId), eq(heartbeatRuns.agentId, agentId)))
+        .limit(1);
+      onBehalfOfUserId = run?.responsibleUserId ?? null;
+    }
+    return {
+      type: "agent",
+      agentId,
+      companyId,
+      companyIds: [companyId],
+      runId,
+      onBehalfOfUserId,
+    };
+  };
   const toIssuePrivacyRow = (issue: {
     id: string;
     companyId: string;
@@ -803,24 +878,57 @@ export function buildHostServices(
     assigneeAgentId: issue.assigneeAgentId ?? null,
     projectId: issue.projectId ?? null,
   });
+  /**
+   * Whether the plugin may read `issue`. `actor` defaults to the actor
+   * resolved for the current call (invoking agent, else non-member).
+   */
   const pluginCanReadIssue = async (
     issue: Parameters<typeof toIssuePrivacyRow>[0] | null | undefined,
+    actor?: AuthorizationActor,
   ): Promise<boolean> => {
     if (!issue) return false;
     if (issuePrivacyMode() !== "enforce") return true;
-    return canActorReadIssuePrivacy(db, pluginIssuePrivacyActor, toIssuePrivacyRow(issue));
+    const effectiveActor = actor ?? await resolvePluginIssuePrivacyActor(issue.companyId);
+    return canActorReadIssuePrivacy(db, effectiveActor, toIssuePrivacyRow(issue));
   };
   const pluginReadableIssueIds = async (
     issueList: Array<Parameters<typeof toIssuePrivacyRow>[0]>,
   ): Promise<Set<string>> => {
     if (issuePrivacyMode() !== "enforce") return new Set(issueList.map((issue) => issue.id));
+    const actorByCompany = new Map<string, Promise<AuthorizationActor>>();
+    const actorFor = (companyId: string) => {
+      let actor = actorByCompany.get(companyId);
+      if (!actor) {
+        actor = resolvePluginIssuePrivacyActor(companyId);
+        actorByCompany.set(companyId, actor);
+      }
+      return actor;
+    };
     const decisions = await Promise.all(
       issueList.map(async (issue) => ({
         id: issue.id,
-        allowed: await canActorReadIssuePrivacy(db, pluginIssuePrivacyActor, toIssuePrivacyRow(issue)),
+        allowed: await canActorReadIssuePrivacy(db, await actorFor(issue.companyId), toIssuePrivacyRow(issue)),
       })),
     );
     return new Set(decisions.filter((decision) => decision.allowed).map((decision) => decision.id));
+  };
+  /**
+   * Gate for issue writes that never had a non-member privacy gate (comments,
+   * wakeups). Without an acting agent they keep their historical behaviour;
+   * once an agent actor is in effect (current invocation or an explicit
+   * `actingAgentId`), the issue must be readable by that agent, otherwise the
+   * call fails exactly like a missing issue.
+   */
+  const requireActingAgentCanReadIssue = async (
+    issue: Parameters<typeof toIssuePrivacyRow>[0],
+    actingAgentId?: unknown,
+  ): Promise<void> => {
+    const actor = await resolvePluginIssuePrivacyActor(issue.companyId, actingAgentId);
+    if (actor.type !== "agent") return;
+    if (issuePrivacyMode() !== "enforce") return;
+    if (!(await canActorReadIssuePrivacy(db, actor, toIssuePrivacyRow(issue)))) {
+      throw new Error("Issue not found");
+    }
   };
   // Column projection matching IssuePrivacyRow, for ad-hoc readability lookups
   // of bare issue IDs (relation targets, subtree descendants) that arrive
@@ -2097,12 +2205,18 @@ export function buildHostServices(
         const companyId = ensureCompanyId(params.companyId);
         await ensurePluginAvailableForCompany(companyId);
         assertReadableOriginFilter(params.originKind);
-        // Push the non-member visibility predicate into the list query so private
-        // issues are filtered at the SQL layer before they can reach a plugin.
-        const readCondition = await issueReadSqlCondition(db, pluginIssuePrivacyActor);
+        // Push the visibility predicate into the list query so private issues
+        // are filtered at the SQL layer before they can reach a plugin. The
+        // actor is the invoking/acting agent when there is one, else the
+        // non-member actor (public issues only).
+        const { actingAgentId, ...listParams } = params;
+        const readCondition = await issueReadSqlCondition(
+          db,
+          await resolvePluginIssuePrivacyActor(companyId, actingAgentId),
+        );
         const limit = parseWindowValue(params.limit);
         const queried = (await issues.list(companyId, {
-          ...(params as any),
+          ...(listParams as any),
           readCondition,
           limit: limit === 0 ? 1 : limit ?? undefined,
           offset: parseWindowValue(params.offset) ?? 0,
@@ -2112,9 +2226,10 @@ export function buildHostServices(
       async get(params) {
         const companyId = ensureCompanyId(params.companyId);
         await ensurePluginAvailableForCompany(companyId);
+        const actor = await resolvePluginIssuePrivacyActor(companyId, params.actingAgentId);
         const issue = await issues.getById(params.issueId);
         if (!inCompany(issue, companyId)) return null;
-        if (!(await pluginCanReadIssue(issue))) return null;
+        if (!(await pluginCanReadIssue(issue, actor))) return null;
         return issue as Issue;
       },
       async create(params) {
@@ -2406,6 +2521,7 @@ export function buildHostServices(
         const companyId = ensureCompanyId(params.companyId);
         await ensurePluginAvailableForCompany(companyId);
         const issue = requireInCompany("Issue", await issues.getById(params.issueId), companyId);
+        await requireActingAgentCanReadIssue(issue, params.actingAgentId);
         if (!issue.assigneeAgentId) {
           throw new Error("Issue has no assigned agent to wake");
         }
@@ -2474,6 +2590,7 @@ export function buildHostServices(
         const results = [];
         for (const issueId of [...new Set(params.issueIds)]) {
           const issue = requireInCompany("Issue", await issues.getById(issueId), companyId);
+          await requireActingAgentCanReadIssue(issue, params.actingAgentId);
           if (!issue.assigneeAgentId) {
             throw new Error("Issue has no assigned agent to wake");
           }
@@ -2641,6 +2758,7 @@ export function buildHostServices(
         const companyId = ensureCompanyId(params.companyId);
         await ensurePluginAvailableForCompany(companyId);
         const issue = requireInCompany("Issue", await issues.getById(params.issueId), companyId);
+        await requireActingAgentCanReadIssue(issue, params.actingAgentId);
         if (params.actorUserId) {
           await requireActiveHumanMember(companyId, params.actorUserId);
         }

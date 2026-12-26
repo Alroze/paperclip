@@ -983,11 +983,16 @@ export function startWorkerRpcHost(options: WorkerRpcHostOptions): WorkerRpcHost
             includePluginOperations: input.includePluginOperations,
             limit: input.limit,
             offset: input.offset,
+            ...(input.actingAgentId ? { actingAgentId: input.actingAgentId } : {}),
           });
         },
 
-        async get(issueId: string, companyId: string) {
-          return callHost("issues.get", { issueId, companyId });
+        async get(issueId: string, companyId: string, options) {
+          return callHost("issues.get", {
+            issueId,
+            companyId,
+            ...(options?.actingAgentId ? { actingAgentId: options.actingAgentId } : {}),
+          });
         },
 
         async create(input) {
@@ -1060,6 +1065,7 @@ export function startWorkerRpcHost(options: WorkerRpcHostOptions): WorkerRpcHost
             actorAgentId: options?.actorAgentId,
             actorUserId: options?.actorUserId,
             actorRunId: options?.actorRunId,
+            ...(options?.actingAgentId ? { actingAgentId: options.actingAgentId } : {}),
           });
         },
 
@@ -1073,6 +1079,7 @@ export function startWorkerRpcHost(options: WorkerRpcHostOptions): WorkerRpcHost
             actorAgentId: options?.actorAgentId,
             actorUserId: options?.actorUserId,
             actorRunId: options?.actorRunId,
+            ...(options?.actingAgentId ? { actingAgentId: options.actingAgentId } : {}),
           });
         },
 
@@ -1084,7 +1091,7 @@ export function startWorkerRpcHost(options: WorkerRpcHostOptions): WorkerRpcHost
           issueId: string,
           body: string,
           companyId: string,
-          options?: { authorAgentId?: string; actorUserId?: string },
+          options?: { authorAgentId?: string; actorUserId?: string; actingAgentId?: string },
         ) {
           return callHost("issues.createComment", {
             issueId,
@@ -1092,6 +1099,7 @@ export function startWorkerRpcHost(options: WorkerRpcHostOptions): WorkerRpcHost
             companyId,
             authorAgentId: options?.authorAgentId,
             actorUserId: options?.actorUserId,
+            ...(options?.actingAgentId ? { actingAgentId: options.actingAgentId } : {}),
           });
         },
 

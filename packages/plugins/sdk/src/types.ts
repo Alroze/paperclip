@@ -1436,6 +1436,18 @@ export interface PluginIssueDocumentsClient {
   delete(issueId: string, key: string, companyId: string): Promise<void>;
 }
 
+/**
+ * Lets background plugin work (jobs, timers: no agent invocation) act with the
+ * issue visibility of one agent, so it can reach that agent's private issues.
+ * The host accepts `actingAgentId` only for a non-terminated agent of the same
+ * company, and the issue must be readable by that agent. Inside an agent
+ * invocation the invoking agent's visibility applies automatically; naming a
+ * different agent there is refused.
+ */
+export interface PluginIssueActingAgentOptions {
+  actingAgentId?: string;
+}
+
 export interface PluginIssueMutationActor {
   /** Agent that initiated the plugin operation, when the plugin is acting from an agent run. */
   actorAgentId?: string | null;
@@ -1654,8 +1666,8 @@ export interface PluginIssuesClient {
     includePluginOperations?: boolean;
     limit?: number;
     offset?: number;
-  }): Promise<Issue[]>;
-  get(issueId: string, companyId: string): Promise<Issue | null>;
+  } & PluginIssueActingAgentOptions): Promise<Issue[]>;
+  get(issueId: string, companyId: string, options?: PluginIssueActingAgentOptions): Promise<Issue | null>;
   create(input: {
     companyId: string;
     projectId?: string;
@@ -1730,7 +1742,7 @@ export interface PluginIssuesClient {
       reason?: string;
       contextSource?: string;
       idempotencyKey?: string | null;
-    } & PluginIssueMutationActor,
+    } & PluginIssueMutationActor & PluginIssueActingAgentOptions,
   ): Promise<PluginIssueWakeupResult>;
   requestWakeups(
     issueIds: string[],
@@ -1739,7 +1751,7 @@ export interface PluginIssuesClient {
       reason?: string;
       contextSource?: string;
       idempotencyKeyPrefix?: string | null;
-    } & PluginIssueMutationActor,
+    } & PluginIssueMutationActor & PluginIssueActingAgentOptions,
   ): Promise<PluginIssueWakeupBatchResult[]>;
   listComments(issueId: string, companyId: string): Promise<IssueComment[]>;
   /**
@@ -1764,7 +1776,7 @@ export interface PluginIssuesClient {
     issueId: string,
     body: string,
     companyId: string,
-    options?: { authorAgentId?: string; actorUserId?: string },
+    options?: { authorAgentId?: string; actorUserId?: string } & PluginIssueActingAgentOptions,
   ): Promise<IssueComment>;
   createInteraction(
     issueId: string,

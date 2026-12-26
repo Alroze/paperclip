@@ -2502,11 +2502,19 @@ export interface WorkerToHostMethods {
       includePluginOperations?: boolean;
       limit?: number;
       offset?: number;
+      /**
+       * Background work only: the agent this call acts for. The host accepts it
+       * only for a non-terminated agent of the company whose issue visibility
+       * then applies (it may include that agent's private issues). Inside an
+       * agent invocation the invoking agent always applies, and any other id
+       * is refused.
+       */
+      actingAgentId?: string;
     },
     result: Issue[],
   ];
   "issues.get": [
-    params: { issueId: string; companyId: string },
+    params: { issueId: string; companyId: string; actingAgentId?: string },
     result: Issue | null,
   ];
   "issues.create": [
@@ -2616,6 +2624,14 @@ export interface WorkerToHostMethods {
       actorAgentId?: string | null;
       actorUserId?: string | null;
       actorRunId?: string | null;
+      /**
+       * Background work only: the agent this call acts for. The host accepts it
+       * only for a non-terminated agent of the company whose issue visibility
+       * then applies (it may include that agent's private issues). Inside an
+       * agent invocation the invoking agent always applies, and any other id
+       * is refused.
+       */
+      actingAgentId?: string;
     },
     result: PluginIssueWakeupResult,
   ];
@@ -2629,6 +2645,14 @@ export interface WorkerToHostMethods {
       actorAgentId?: string | null;
       actorUserId?: string | null;
       actorRunId?: string | null;
+      /**
+       * Background work only: the agent this call acts for. The host accepts it
+       * only for a non-terminated agent of the company whose issue visibility
+       * then applies (it may include that agent's private issues). Inside an
+       * agent invocation the invoking agent always applies, and any other id
+       * is refused.
+       */
+      actingAgentId?: string;
     },
     result: PluginIssueWakeupBatchResult[],
   ];
@@ -2653,6 +2677,14 @@ export interface WorkerToHostMethods {
       authorAgentId?: string;
       /** Active human company member the comment is attributed to. Requires `issue.comments.create_human_attributed`. */
       actorUserId?: string;
+      /**
+       * Background work only: the agent this call acts for. The host accepts it
+       * only for a non-terminated agent of the company whose issue visibility
+       * then applies (it may include that agent's private issues). Inside an
+       * agent invocation the invoking agent always applies, and any other id
+       * is refused.
+       */
+      actingAgentId?: string;
     },
     result: IssueComment,
   ];

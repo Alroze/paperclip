@@ -330,6 +330,7 @@ export type {
   PluginCompaniesClient,
   PluginIssuesClient,
   PluginIssueMutationActor,
+  PluginIssueActingAgentOptions,
   PluginIssueRelationsClient,
   PluginIssueRelationSummary,
   PluginIssueCheckoutOwnership,
