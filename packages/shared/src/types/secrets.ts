@@ -331,6 +331,23 @@ export interface RemoteSecretImportPreviewResult {
   candidates: RemoteSecretImportCandidate[];
 }
 
+export type MoveSecretToVaultStatus = "moved" | "skipped" | "failed";
+
+export interface MoveSecretToVaultRowResult {
+  secretId: string;
+  name: string;
+  status: MoveSecretToVaultStatus;
+  reason: string | null;
+  warning: string | null;
+}
+
+export interface MoveSecretsToVaultResult {
+  movedCount: number;
+  skippedCount: number;
+  failedCount: number;
+  results: MoveSecretToVaultRowResult[];
+}
+
 export type RemoteSecretImportRowStatus = "imported" | "skipped" | "error";
 
 export interface RemoteSecretImportRowResult {

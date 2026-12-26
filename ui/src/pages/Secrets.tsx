@@ -93,6 +93,7 @@ import { EmptyState } from "../components/EmptyState";
 import { QueryErrorState, useQueryView } from "@/components/QueryView";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -145,6 +146,8 @@ import {
 } from "./secrets/secret-origin";
 import { HowSecretsWork, ManagedSecretGroup, SecretProvidedBy, SecretUsedBy } from "./secrets/secret-list-parts";
 import { ImportFromVaultDialog } from "./secrets/ImportFromVaultDialog";
+import { BitwardenHealthHint, BitwardenSetupGuide } from "./secrets/BitwardenSetupGuide";
+import { MoveToVaultDialog } from "./secrets/MoveToVaultDialog";
 import { MyUserSecretsTab } from "./secrets/MyUserSecretsTab";
 import { ProposalsTab } from "./secrets/ProposalsTab";
 import { SecretPathName } from "./secrets/SecretPathName";
@@ -200,7 +203,10 @@ type ProviderVaultForm = {
   status: SecretProviderConfigStatus;
   isDefault: boolean;
   backupReminderAcknowledged: boolean;
+  syncEnabled: boolean;
+  syncIntervalMinutes: string;
   region: string;
+  organizationId: string;
   namespace: string;
   secretNamePrefix: string;
   kmsKeyId: string;
@@ -236,6 +242,7 @@ const EMPTY_PROVIDER_CONFIGS: CompanySecretProviderConfig[] = [];
 const PROVIDER_ORDER: SecretProvider[] = [
   "local_encrypted",
   "aws_secrets_manager",
+  "bitwarden_secrets_manager",
   "gcp_secret_manager",
   "vault",
 ];
@@ -251,7 +258,10 @@ function emptyProviderVaultForm(provider: SecretProvider = "local_encrypted"): P
     status: defaultProviderVaultStatus(provider),
     isDefault: false,
     backupReminderAcknowledged: false,
+    syncEnabled: false,
+    syncIntervalMinutes: "5",
     region: "",
+    organizationId: "",
     namespace: "",
     secretNamePrefix: "",
     kmsKeyId: "",
@@ -305,7 +315,12 @@ function providerVaultFormFromConfig(config: CompanySecretProviderConfig): Provi
     isDefault: config.isDefault,
     backupReminderAcknowledged:
       Boolean((config.config as Record<string, unknown> | undefined)?.backupReminderAcknowledged),
+    syncEnabled: Boolean(((config.config as Record<string, unknown> | undefined)?.sync as { enabled?: unknown } | undefined)?.enabled),
+    syncIntervalMinutes: String(
+      ((config.config as Record<string, unknown> | undefined)?.sync as { intervalMinutes?: unknown } | undefined)?.intervalMinutes ?? 5,
+    ),
     region: providerConfigValue(config.config, "region"),
+    organizationId: providerConfigValue(config.config, "organizationId"),
     namespace: providerConfigValue(config.config, "namespace"),
     secretNamePrefix: providerConfigValue(config.config, "secretNamePrefix"),
     kmsKeyId: providerConfigValue(config.config, "kmsKeyId"),
@@ -676,6 +691,14 @@ function providerVaultLabel(configs: CompanySecretProviderConfig[], id: string |
   return configs.find((config) => config.id === id)?.displayName ?? "Unknown vault";
 }
 
+function buildVaultSyncConfig(form: ProviderVaultForm) {
+  const minutes = Number.parseInt(form.syncIntervalMinutes, 10);
+  return {
+    enabled: form.syncEnabled,
+    intervalMinutes: Number.isFinite(minutes) ? Math.min(Math.max(minutes, 5), 1440) : 5,
+  };
+}
+
 function buildProviderVaultConfig(form: ProviderVaultForm): Record<string, unknown> {
   const compact = (value: string) => value.trim() || null;
   switch (form.provider) {
@@ -689,6 +712,14 @@ function buildProviderVaultConfig(form: ProviderVaultForm): Record<string, unkno
         kmsKeyId: compact(form.kmsKeyId),
         ownerTag: compact(form.ownerTag),
         environmentTag: compact(form.environmentTag),
+        sync: buildVaultSyncConfig(form),
+      };
+    case "bitwarden_secrets_manager":
+      return {
+        organizationId: form.organizationId.trim(),
+        region: form.region.trim().toUpperCase() || null,
+        projectId: compact(form.projectId),
+        sync: buildVaultSyncConfig(form),
       };
     case "gcp_secret_manager":
       return {
@@ -775,6 +806,8 @@ export function Secrets() {
   );
   const [createOpen, setCreateOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
+  const [moveOpen, setMoveOpen] = useState(false);
+  const [moveInitialSecretId, setMoveInitialSecretId] = useState<string | null>(null);
   const [importInitialVaultId, setImportInitialVaultId] = useState<string | null>(null);
   const [secretValueProvider, setSecretValueProvider] = useState<SecretValueProvider>("company");
   const [createMode, setCreateMode] = useState<CreateMode>("managed");
@@ -1040,7 +1073,9 @@ export function Secrets() {
   const vaultRegionError =
     vaultForm.provider === "aws_secrets_manager" && !vaultForm.region.trim()
       ? "Enter the AWS region, such as us-east-1."
-      : null;
+      : vaultForm.provider === "bitwarden_secrets_manager" && !vaultForm.organizationId.trim()
+        ? "Enter the Bitwarden organization ID."
+        : null;
 
   const unifiedRows = useMemo<UnifiedSecretRow[]>(
     () => [
@@ -1609,6 +1644,24 @@ export function Secrets() {
     },
   });
 
+  const syncVaultMutation = useMutation({
+    mutationFn: (id: string) => secretsApi.syncProviderConfig(id),
+    onSuccess: (state) => {
+      const failed = typeof state.lastError === "string" && state.lastError;
+      pushToast({
+        title: failed ? "Sync failed" : "Vault synced",
+        body: failed
+          ? String(state.lastError)
+          : `${state.imported ?? 0} linked, ${state.renamed ?? 0} renamed, ${state.archived ?? 0} archived, ${state.conflicts ?? 0} skipped`,
+        tone: failed ? "error" : "success",
+      });
+      invalidateAll();
+    },
+    onError: (error) => {
+      pushToast({ title: "Sync failed", body: describeError(error).body, tone: "error" });
+    },
+  });
+
   const healthVaultMutation = useMutation({
     mutationFn: (id: string) => secretsApi.checkProviderConfigHealth(id),
     onSuccess: (health) => {
@@ -1692,6 +1745,11 @@ export function Secrets() {
     setVaultDiscovery(null);
     setVaultDiscoveryError(null);
     setVaultDialogOpen(true);
+  }
+
+  function openMoveToVault(secretId: string | null) {
+    setMoveInitialSecretId(secretId);
+    setMoveOpen(true);
   }
 
   function openImportFromVault(config?: CompanySecretProviderConfig | null) {
@@ -1805,6 +1863,11 @@ export function Secrets() {
                 <RefreshCw className="h-4 w-4" />
                 {rotateActionLabel(row.secret)}
               </DropdownMenuItem>
+              {row.secret.managedMode === "paperclip_managed" && row.secret.status === "active" ? (
+                <DropdownMenuItem onSelect={() => openMoveToVault(row.secret.id)}>
+                  <Cloud className="h-4 w-4" /> Move to vault…
+                </DropdownMenuItem>
+              ) : null}
               <DropdownMenuSeparator />
               <DropdownMenuItem
                 disabled={statusMutation.isPending}
@@ -2244,6 +2307,9 @@ export function Secrets() {
                 <DropdownMenuItem onSelect={() => openImportFromVault()} data-testid="import-from-vault-button">
                   <Cloud className="h-4 w-4" /> Import from a vault
                 </DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => openMoveToVault(null)} data-testid="move-to-vault-button">
+                  <Cloud className="h-4 w-4" /> Move secrets to a vault
+                </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
             <Button data-toolbar-primary onClick={openCreateSecret} size="sm">
@@ -2545,6 +2611,7 @@ export function Secrets() {
             onRemove={(config) => setRemoveVaultConfirm(config)}
             onSetDefault={(config) => defaultVaultMutation.mutate(config.id)}
             onHealthCheck={(config) => healthVaultMutation.mutate(config.id)}
+            onSyncNow={(config) => syncVaultMutation.mutate(config.id)}
             onImportSecrets={openImportFromVault}
             pendingActionId={pendingVaultActionId}
           />
@@ -2609,6 +2676,11 @@ export function Secrets() {
                       <DropdownMenuItem onSelect={copyDetailLink}>
                         <Link2 className="h-4 w-4" /> Copy link
                       </DropdownMenuItem>
+                      {selectedSecret.managedMode === "paperclip_managed" && selectedSecret.status === "active" ? (
+                        <DropdownMenuItem onSelect={() => openMoveToVault(selectedSecret.id)}>
+                          <Cloud className="h-4 w-4" /> Move to vault…
+                        </DropdownMenuItem>
+                      ) : null}
                       <DropdownMenuSeparator />
                       <DropdownMenuItem
                         disabled={statusMutation.isPending}
@@ -2815,6 +2887,22 @@ export function Secrets() {
           ) : null}
         </SheetContent>
       </Sheet>
+
+      {selectedCompanyId && (
+        <MoveToVaultDialog
+          open={moveOpen}
+          onOpenChange={setMoveOpen}
+          companyId={selectedCompanyId}
+          secrets={secrets}
+          initialSecretId={moveInitialSecretId}
+          providerConfigs={providerConfigs}
+          providers={providersQuery.data ?? []}
+          onMoved={() => {
+            void secretsQuery.refetch();
+            void providerConfigsQuery.refetch();
+          }}
+        />
+      )}
 
       {selectedCompanyId && (
         <ImportFromVaultDialog
@@ -3284,14 +3372,18 @@ export function Secrets() {
                 ? `Edit ${editingVault.displayName}`
                 : vaultForm.provider === "aws_secrets_manager"
                   ? "Connect AWS Secrets Manager"
-                  : vaultForm.provider === "local_encrypted"
+                  : vaultForm.provider === "bitwarden_secrets_manager"
+                    ? "Connect Bitwarden Secrets Manager"
+                    : vaultForm.provider === "local_encrypted"
                     ? "Add a Paperclip-encrypted vault"
                     : `Add a ${providerLabel(providers, vaultForm.provider)} vault`}
             </DialogTitle>
             <DialogDescription>
               {vaultForm.provider === "aws_secrets_manager"
                 ? "Paperclip connects with the AWS role its server runs as. No access keys are stored."
-                : "Only settings are saved here. Credentials stay with Paperclip's server."}
+                : vaultForm.provider === "bitwarden_secrets_manager"
+                  ? "Paperclip connects with the machine-account access token configured on its server. The token is never stored here."
+                  : "Only settings are saved here. Credentials stay with Paperclip's server."}
             </DialogDescription>
           </DialogHeader>
           <form
@@ -3341,6 +3433,49 @@ export function Secrets() {
                   ) : null}
                 </div>
               ) : null}
+              {vaultForm.provider === "bitwarden_secrets_manager" ? (
+                <div className="flex flex-col gap-1.5">
+                  <label className="text-sm font-medium" htmlFor="provider-vault-bitwarden-org">Organization ID</label>
+                  <Input
+                    id="provider-vault-bitwarden-org"
+                    value={vaultForm.organizationId}
+                    onChange={(event) => setVaultForm((current) => ({ ...current, organizationId: event.target.value }))}
+                    placeholder="00000000-0000-0000-0000-000000000000"
+                    autoComplete="off"
+                    spellCheck={false}
+                    className="font-mono"
+                    aria-invalid={vaultAttempted && Boolean(vaultRegionError)}
+                  />
+                  {vaultAttempted && vaultRegionError ? (
+                    <p className="text-xs text-destructive" role="alert">{vaultRegionError}</p>
+                  ) : null}
+                </div>
+              ) : null}
+              {vaultForm.provider === "bitwarden_secrets_manager" ? (
+                <>
+                  <div className="flex flex-col gap-1.5">
+                    <label className="text-sm font-medium" htmlFor="provider-vault-bitwarden-region">Region</label>
+                    <Select
+                      value={vaultForm.region.trim().toUpperCase() === "EU" ? "EU" : "US"}
+                      onValueChange={(value) => setVaultForm((current) => ({ ...current, region: value }))}
+                    >
+                      <SelectTrigger id="provider-vault-bitwarden-region" className="w-full">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="US">US (bitwarden.com)</SelectItem>
+                        <SelectItem value="EU">EU (bitwarden.eu)</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <TextField
+                    label="Project ID"
+                    value={vaultForm.projectId}
+                    onChange={(value) => setVaultForm((current) => ({ ...current, projectId: value }))}
+                    placeholder="Lets Paperclip create secrets in this project"
+                  />
+                </>
+              ) : null}
             </div>
             {vaultForm.status === "coming_soon" || vaultForm.status === "disabled" ? (
               <p className="text-sm text-muted-foreground">
@@ -3367,6 +3502,40 @@ export function Secrets() {
                 </span>
               </label>
             )}
+            {vaultForm.provider === "aws_secrets_manager" || vaultForm.provider === "bitwarden_secrets_manager" ? (
+              <label className="flex items-start gap-2.5 text-sm">
+                <Checkbox
+                  className="mt-0.5"
+                  checked={vaultForm.syncEnabled}
+                  onCheckedChange={(checked) =>
+                    setVaultForm((current) => ({ ...current, syncEnabled: checked === true }))
+                  }
+                />
+                <span className="flex flex-col gap-0.5">
+                  <span>Keep in sync</span>
+                  <span className="text-xs text-muted-foreground">
+                    Link new secrets from this vault and archive synced ones removed from it.
+                  </span>
+                  {vaultForm.syncEnabled ? (
+                    <span className="mt-1.5 flex items-center gap-2 text-xs text-muted-foreground">
+                      Check every
+                      <Input
+                        type="number"
+                        min={5}
+                        max={1440}
+                        className="h-7 w-20"
+                        aria-label="Sync interval in minutes"
+                        value={vaultForm.syncIntervalMinutes}
+                        onChange={(event) =>
+                          setVaultForm((current) => ({ ...current, syncIntervalMinutes: event.target.value }))
+                        }
+                      />
+                      minutes
+                    </span>
+                  ) : null}
+                </span>
+              </label>
+            ) : null}
             {vaultForm.provider === "aws_secrets_manager" ? (
               <div className="flex flex-col gap-4">
                 <button
@@ -3383,6 +3552,8 @@ export function Secrets() {
                 </button>
                 {vaultAdvancedOpen ? <ProviderVaultFields form={vaultForm} onChange={setVaultForm} /> : null}
               </div>
+            ) : vaultForm.provider === "bitwarden_secrets_manager" ? (
+              <BitwardenSetupGuide sync={vaultForm.syncEnabled} />
             ) : (
               <ProviderVaultFields form={vaultForm} onChange={setVaultForm} />
             )}
@@ -3414,7 +3585,7 @@ export function Secrets() {
                   ? "Saving…"
                   : editingVault
                     ? "Save changes"
-                    : vaultForm.provider === "aws_secrets_manager"
+                    : vaultForm.provider === "aws_secrets_manager" || vaultForm.provider === "bitwarden_secrets_manager"
                       ? "Connect vault"
                       : "Add vault"}
               </Button>
@@ -3787,6 +3958,7 @@ export function ProviderVaultsTab({
   onRemove,
   onSetDefault,
   onHealthCheck,
+  onSyncNow,
   onImportSecrets,
   pendingActionId,
   retrying = false,
@@ -3807,6 +3979,7 @@ export function ProviderVaultsTab({
   onRemove: (config: CompanySecretProviderConfig) => void;
   onSetDefault: (config: CompanySecretProviderConfig) => void;
   onHealthCheck: (config: CompanySecretProviderConfig) => void;
+  onSyncNow: (config: CompanySecretProviderConfig) => void;
   onImportSecrets: (config: CompanySecretProviderConfig) => void;
   pendingActionId: string | null;
 }) {
@@ -3904,6 +4077,7 @@ export function ProviderVaultsTab({
             onRemove={() => onRemove(config)}
             onSetDefault={() => onSetDefault(config)}
             onHealthCheck={() => onHealthCheck(config)}
+            onSyncNow={() => onSyncNow(config)}
             onImportSecrets={() => onImportSecrets(config)}
           />
         ))}
@@ -3924,6 +4098,7 @@ function ProviderVaultCard({
   onRemove,
   onSetDefault,
   onHealthCheck,
+  onSyncNow,
   onImportSecrets,
 }: {
   config: CompanySecretProviderConfig;
@@ -3938,6 +4113,7 @@ function ProviderVaultCard({
   onRemove: () => void;
   onSetDefault: () => void;
   onHealthCheck: () => void;
+  onSyncNow?: () => void;
   onImportSecrets: () => void;
 }) {
   const blockReason = getProviderConfigBlockReason(config);
@@ -3999,6 +4175,10 @@ function ProviderVaultCard({
         ) : (
           <p className="text-xs text-muted-foreground">Not checked yet</p>
         )}
+        {config.provider === "bitwarden_secrets_manager" && !unavailable && config.healthStatus !== "ready" ? (
+          <BitwardenHealthHint message={config.healthMessage} />
+        ) : null}
+        <VaultSyncStatus config={config} />
       </div>
       {secretCount !== null ? (
         <span className="shrink-0 pt-0.5 text-sm tabular-nums text-muted-foreground">
@@ -4024,7 +4204,13 @@ function ProviderVaultCard({
           <DropdownMenuItem onSelect={onHealthCheck}>
             <RefreshCw className="h-4 w-4" /> Check connection
           </DropdownMenuItem>
-          {config.provider === "aws_secrets_manager" ? (
+          {onSyncNow && (config.config as Record<string, unknown> | undefined)?.sync &&
+          ((config.config as Record<string, unknown>).sync as { enabled?: unknown }).enabled ? (
+            <DropdownMenuItem onSelect={onSyncNow} disabled={Boolean(blockReason)} data-testid={`provider-vault-sync-now-${config.id}`}>
+              <RefreshCw className="h-4 w-4" /> Sync now
+            </DropdownMenuItem>
+          ) : null}
+          {config.provider === "aws_secrets_manager" || config.provider === "bitwarden_secrets_manager" ? (
             <DropdownMenuItem
               onSelect={onImportSecrets}
               disabled={Boolean(blockReason)}
@@ -4056,6 +4242,31 @@ function ProviderVaultCard({
         </DropdownMenuContent>
       </DropdownMenu>
     </li>
+  );
+}
+
+function VaultSyncStatus({ config }: { config: CompanySecretProviderConfig }) {
+  const raw = config.config as Record<string, unknown> | undefined;
+  if (!raw || !(raw.sync as { enabled?: unknown } | undefined)?.enabled) return null;
+  const state = raw.syncState as
+    | { lastAttemptAt?: string; lastError?: string | null; imported?: number; renamed?: number; archived?: number; conflicts?: number }
+    | undefined;
+  if (!state?.lastAttemptAt) {
+    return <p className="text-xs text-muted-foreground" data-testid="vault-sync-status">Sync on · waiting for the first run</p>;
+  }
+  if (state.lastError) {
+    return (
+      <p className="flex items-center gap-1.5 text-xs text-destructive" data-testid="vault-sync-status">
+        <AlertCircle className="h-3.5 w-3.5" aria-hidden />
+        Sync failed {formatRelative(state.lastAttemptAt)}: {state.lastError}
+      </p>
+    );
+  }
+  return (
+    <p className="text-xs text-muted-foreground" data-testid="vault-sync-status">
+      Synced {formatRelative(state.lastAttemptAt)} · {state.imported ?? 0} linked · {state.renamed ?? 0} renamed ·{" "}
+      {state.archived ?? 0} archived · {state.conflicts ?? 0} skipped
+    </p>
   );
 }
 

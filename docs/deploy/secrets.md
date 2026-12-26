@@ -437,6 +437,126 @@ If import preview fails:
   decrypt scope for the selected external secret. Being visible in inventory is
   not proof that the runtime role can read the value.
 
+### Bitwarden Secrets Manager Vaults
+
+`bitwarden_secrets_manager` stores Paperclip secrets in Bitwarden Secrets Manager
+and can also link secrets that already exist there. Linked secrets keep only the
+Bitwarden secret UUID in Paperclip and are read live at execution time; values
+are never copied into Paperclip.
+
+Create a vault of this type under **Secrets > Vaults > Add vault** with:
+
+| Setting | Required | Notes |
+| ------- | -------- | ----- |
+| Organization ID | yes | UUID of the Bitwarden organization. Secrets from other organizations are refused at resolve time. |
+| Region | no | `US` (default) or `EU`. Selects `api.bitwarden.com`/`identity.bitwarden.com` or the `.eu` hosts. |
+| Project ID | no | UUID of the Bitwarden project that Paperclip-created secrets go into. Without it the vault is link-only and creating a Paperclip-managed secret in it is refused. |
+
+The machine-account **access token** is bootstrap credential material and is
+never stored in vault config or `company_secrets` (vault config rejects it). Give
+it to the Paperclip server runtime instead:
+
+| Env var | Purpose |
+| ------- | ------- |
+| `PAPERCLIP_SECRETS_BITWARDEN_ACCESS_TOKEN` | Machine-account access token. |
+| `PAPERCLIP_SECRETS_BITWARDEN_ACCESS_TOKEN_FILE` | Path to a file containing the token (used when the variable above is unset). |
+| `PAPERCLIP_SECRETS_BITWARDEN_ORGANIZATION_ID` | Deployment-level organization ID, used when no provider vault is selected (for example `PAPERCLIP_SECRETS_PROVIDER=bitwarden_secrets_manager`). |
+| `PAPERCLIP_SECRETS_BITWARDEN_REGION` | Deployment-level region, `US` or `EU`. |
+| `PAPERCLIP_SECRETS_BITWARDEN_PROJECT_ID` | Deployment-level project for Paperclip-created secrets. |
+| `PAPERCLIP_SECRETS_BITWARDEN_DEPLOYMENT_ID` | Scope segment used in managed secret keys when no vault is selected (default `default`). |
+
+Grant the machine account read access to the projects whose secrets Paperclip
+should link. The server loads the native `@bitwarden/sdk-napi` module lazily the
+first time a Bitwarden vault is used, so instances that do not use Bitwarden
+never load it. If the module or its platform package is missing, the vault's
+health check reports that clearly instead of failing at startup.
+
+**Importing existing secrets.** Use **Import secrets from it** on the vault, the
+same flow as AWS. Paperclip lists the organization's secrets by key name with
+their project name (search filters by key) and you tick the ones to link; no
+UUIDs are typed. Listing never returns values: the SDK reports only ids and keys
+for the list, and to show project names Paperclip looks up placement for the
+visible page only and discards the response bodies server-side.
+
+**Writing.** The machine account needs read access to linked secrets and write
+access to the configured project. Writes it cannot perform fail with an
+"access denied, needs write access to the project" error.
+
+| Action | Paperclip-managed (created by Paperclip) | Linked (existing secret) |
+| ------ | ---------------------------------------- | ------------------------ |
+| Create | Creates `paperclip/<vault id>/<company id>/<secret key>` in the project, with an ownership note (`paperclip:managed-by=paperclip` plus deployment, company and secret key). | Link by UUID or import; nothing is written. |
+| Replace value | Updates the same Bitwarden secret in place, only if its note matches this deployment/company/key. | Updates the Bitwarden secret value, keeping its key, note and project. |
+| Archive | Leaves the Bitwarden secret in place (Bitwarden has no versions or soft delete). | Leaves it untouched. |
+| Delete | Deletes the Bitwarden secret, after re-checking the ownership note. | Never deletes the Bitwarden secret; only the Paperclip reference goes away. |
+
+Bitwarden has no version history, so replaced values cannot be rolled back from
+Paperclip, and archiving a linked secret does not restore its previous value
+(AWS does). Secrets carrying the Paperclip ownership note are shown in import
+lists but cannot be linked as external references.
+
+### Setting Up Bitwarden For Paperclip
+
+The vault form shows these steps as collapsible "How to set this up in Bitwarden" panels, and the vault row shows which prerequisite is failing after a health check.
+
+1. Secrets Manager must be enabled for the organization (it is a separate subscription from the password manager). Note the region: US is bitwarden.com, EU is bitwarden.eu, and the vault's region must match. See https://bitwarden.com/help/secrets-manager-overview/.
+2. Find the organization ID: in Secrets Manager, copy the UUID after `/organizations/` in the address bar, or take it from the organization settings.
+3. Optional, for write support: create a project for Paperclip-managed secrets (https://bitwarden.com/help/projects/) and set its ID as `projectId` on the vault. Without it the vault is link-only: Paperclip can link and read existing secrets but cannot create or change any.
+4. Create a machine account (Secrets Manager, Machine accounts, New; https://bitwarden.com/help/machine-accounts/). Grant it "Can read" on projects you only link and "Can read, write" on the Paperclip project.
+5. Create an access token on the machine account (https://bitwarden.com/help/access-tokens/). Bitwarden shows it once; note the expiry and replace the token before it lapses.
+6. Put the token on the server, never in the UI. Paste it into `cat` so it stays out of shell history:
+
+```
+umask 077
+mkdir -p ~/.paperclip
+cat > ~/.paperclip/bitwarden-token
+# paste the access token, press Enter, then Ctrl-D
+```
+
+For an install made with `paperclipai service install` (a systemd user unit named `paperclipai`; `%h` is the service user's home, adjust if your instance home differs):
+
+```
+systemctl --user edit paperclipai
+
+[Service]
+Environment=PAPERCLIP_SECRETS_BITWARDEN_ACCESS_TOKEN_FILE=%h/.paperclip/bitwarden-token
+```
+
+Then run `paperclipai service restart` (or restart the service in your own process manager with the variable set) and use "Check connection". Failing prerequisites are reported as: no access token on the server, SDK not available on this platform, organization or token rejected (check organization ID, region, token expiry), and machine account lacking write access to the project.
+
+Keep in sync lists the vault on the chosen interval and links new secrets. It archives only secrets that sync created, and only after they are missing from two consecutive complete listings; a failed or partial listing archives nothing. It never deletes secrets in Paperclip or Bitwarden.
+
+### Keeping A Vault In Sync
+
+AWS and Bitwarden vaults have a **Keep in sync** setting (off by default; existing
+vaults are unchanged). When on, the server reconciles the vault with Paperclip
+using the same listing and import rules as **Import secrets from it**. The
+check interval is a per-vault setting (`sync.intervalMinutes`, whole minutes from
+5 to 1440, default 5). The background job wakes on a fixed five-minute grid and
+runs a vault only when it is due (last attempt plus its interval), so a vault is
+checked at the first grid tick at or after it becomes due. **Sync now** in the
+vault menu runs the same code immediately; it is refused while a sync of that
+vault is running and rate limited to one run per 30 seconds per vault:
+
+- A secret in the vault that Paperclip does not know yet is linked as an
+  external-reference secret, named after the remote secret. Values are never
+  copied; they keep resolving live.
+- A name or key that already exists in Paperclip is skipped and counted as a
+  conflict; existing secrets are never overwritten or renamed.
+- Secrets created by Paperclip in that vault, and secrets already linked, are
+  never imported again.
+- If a remote secret is renamed, the Paperclip secret's name follows only when
+  sync created it and nobody renamed it in Paperclip since.
+- A synced secret that disappears from the vault is archived only after it is
+  missing from two consecutive complete listings. A failed or incomplete listing
+  never archives anything. Sync never deletes, and it never touches secrets you
+  linked by hand.
+
+The vault row shows the last run time, counts of linked, renamed, archived and
+skipped secrets, and the last error. The work is scheduled on the shared work
+scheduler: with no sync-enabled vault nothing runs. A sync-enabled vault polls
+the external service, so the instance reports local work and will not idle-sleep
+while one is configured.
+
 ### Backup And Restore
 
 Each provider family has a different backup story:
@@ -479,6 +599,35 @@ Do not store AWS root credentials or long-lived IAM user access keys in
 Paperclip secrets. Bootstrap material belongs in infrastructure IAM/workload
 identity, the process environment, an AWS profile, or the orchestrator secret
 store.
+
+## Moving Secrets Between Vaults
+
+A board user can move Paperclip-managed secrets from one vault to another, for example from the built-in `local_encrypted` vault to a Bitwarden or AWS vault, or back. Use **Move to vault...** on a secret, or **Move secrets to a vault** in the Secrets page menu to move several at once. Through the API:
+
+```
+POST /api/companies/:companyId/secrets/move-to-vault
+{ "secretIds": ["..."], "targetProvider": "bitwarden_secrets_manager",
+  "targetProviderConfigId": "<vault id>", "sourceCleanup": "keep" }
+```
+
+The CLI equivalent is `paperclipai secrets move <secretId...> --provider <provider> --vault-id <id> --cleanup keep|delete`.
+
+What stays the same: the secret id, key, name, description, and every binding that points at it (agent environment, projects, plugin secret references, connection credentials, user-secret declarations). Nothing that references the secret needs editing.
+
+What changes: the value is read in server memory, written to the destination through the provider's normal create path (a Bitwarden vault applies its ownership note and needs a `projectId`; AWS applies its tags), and then the secret switches provider, vault and external reference in one database transaction. The switch is guarded by the secret's latest version, so a concurrent rotation aborts the move. If the switch fails after the destination copy exists, that copy is deleted again and the secret is left untouched.
+
+| Source | Eligible | Destination copy | Old copy |
+| --- | --- | --- | --- |
+| `local_encrypted` managed | yes | created | encrypted material of old versions is destroyed |
+| AWS managed | yes | created | kept by default, deleted with `sourceCleanup: "delete"` |
+| Bitwarden managed | yes | created | kept by default, deleted with `sourceCleanup: "delete"` |
+| Linked (external reference) | no, refused | none | not touched |
+
+Destinations are any active vault of a provider that can store Paperclip-managed values, plus the built-in vault. A Bitwarden vault without a `projectId` is link-only and is refused. Moving a secret into the vault it already lives in is skipped.
+
+Version history does not carry across providers. Earlier version rows stay as metadata (marked destroyed, with no value), and the destination holds a single new current version. A secret with a binding pinned to a specific version is skipped, because that version no longer exists after the move.
+
+A request accepts up to 100 secrets. Each is processed independently and reported as `moved`, `skipped` or `failed` with a safe reason. A failure to delete the old remote copy does not undo the move; it is returned as a warning and logged. Each result is recorded in the activity log without any value. A secret moved into a vault with sync enabled is managed by Paperclip, so the sync does not import it again.
 
 ## Migrating Inline Secrets
 

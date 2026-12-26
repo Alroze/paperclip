@@ -894,6 +894,7 @@ export type ApprovalStatus = (typeof APPROVAL_STATUSES)[number];
 export const SECRET_PROVIDERS = [
   "local_encrypted",
   "aws_secrets_manager",
+  "bitwarden_secrets_manager",
   "gcp_secret_manager",
   "vault",
 ] as const;

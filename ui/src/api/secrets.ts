@@ -4,6 +4,7 @@ import type {
   CompanySecretProviderConfig,
   SecretProviderConfigDiscoveryPreviewResult,
   RemoteSecretImportPreviewResult,
+  MoveSecretsToVaultResult,
   RemoteSecretImportResult,
   SecretAccessEvent,
   SecretManagedMode,
@@ -182,6 +183,8 @@ export const secretsApi = {
     api.post<CompanySecretProviderConfig>(`/secret-provider-configs/${id}/default`, {}),
   checkProviderConfigHealth: (id: string) =>
     api.post<SecretProviderConfigHealthResponse>(`/secret-provider-configs/${id}/health`, {}),
+  syncProviderConfig: (id: string) =>
+    api.post<Record<string, unknown>>(`/secret-provider-configs/${id}/sync`, {}),
   create: (companyId: string, data: CreateSecretInput) =>
     api.post<CompanySecret>(`/companies/${companyId}/secrets`, data),
   update: (id: string, data: UpdateSecretInput) =>
@@ -243,6 +246,15 @@ export const secretsApi = {
       `/companies/${companyId}/secrets/remote-import/preview`,
       data,
     ),
+  moveToVault: (
+    companyId: string,
+    data: {
+      secretIds: string[];
+      targetProvider: SecretProvider;
+      targetProviderConfigId: string | null;
+      sourceCleanup: "delete" | "keep";
+    },
+  ) => api.post<MoveSecretsToVaultResult>(`/companies/${companyId}/secrets/move-to-vault`, data),
   remoteImport: (companyId: string, data: RemoteImportInput) =>
     api.post<RemoteSecretImportResult>(`/companies/${companyId}/secrets/remote-import`, data),
 

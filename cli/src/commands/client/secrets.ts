@@ -8,6 +8,7 @@ import type {
   CompanyPortabilityInclude,
   CompanySecret,
   EnvBinding,
+  MoveSecretsToVaultResult,
   SecretProvider,
   SecretProviderDescriptor,
 } from "@paperclipai/shared";
@@ -23,6 +24,13 @@ import {
 
 interface SecretListOptions extends BaseClientOptions {
   companyId?: string;
+}
+
+interface SecretMoveOptions extends BaseClientOptions {
+  companyId?: string;
+  provider?: SecretProvider;
+  vaultId?: string;
+  cleanup?: "delete" | "keep";
 }
 
 interface SecretDeclarationsOptions extends BaseClientOptions {
@@ -462,6 +470,34 @@ export function registerSecretCommands(program: Command): void {
             description: opts.description,
           });
           printOutput(ctx.json ? created : renderSecret(created!), { json: ctx.json });
+        } catch (err) {
+          handleCommandError(err);
+        }
+      }),
+  );
+
+  addCommonClientOptions(
+    secrets
+      .command("move")
+      .description("Move Paperclip-managed secrets to another vault, keeping their ids and bindings")
+      .argument("<secretIds...>", "Secret IDs")
+      .option("-C, --company-id <id>", "Company ID (overrides context default)")
+      .requiredOption("--provider <provider>", "Target secret provider id")
+      .option("--vault-id <id>", "Target provider vault ID (omit for the provider's built-in vault)")
+      .option("--cleanup <mode>", "What to do with the old copy of a remotely stored secret: keep or delete", "keep")
+      .action(async (secretIds: string[], opts: SecretMoveOptions) => {
+        try {
+          const ctx = resolveCommandContext(opts, { requireCompany: true });
+          const result = await ctx.api.post<MoveSecretsToVaultResult>(
+            apiPath`/api/companies/${ctx.companyId}/secrets/move-to-vault`,
+            {
+              secretIds,
+              targetProvider: opts.provider,
+              targetProviderConfigId: opts.vaultId ?? null,
+              sourceCleanup: opts.cleanup === "delete" ? "delete" : "keep",
+            },
+          );
+          printOutput(result, { json: ctx.json });
         } catch (err) {
           handleCommandError(err);
         }

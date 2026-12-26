@@ -142,6 +142,86 @@ describe("secret validators", () => {
     ).not.toThrow();
   });
 
+  it("validates Bitwarden Secrets Manager provider vault config", () => {
+    const organizationId = "11111111-2222-4333-8444-555555555555";
+    expect(() =>
+      createSecretProviderConfigSchema.parse({
+        provider: "bitwarden_secrets_manager",
+        displayName: "Bitwarden",
+        config: { organizationId, region: "EU" },
+      }),
+    ).not.toThrow();
+    expect(() =>
+      createSecretProviderConfigSchema.parse({
+        provider: "bitwarden_secrets_manager",
+        displayName: "Bitwarden",
+        config: { organizationId: "not-a-uuid" },
+      }),
+    ).toThrow();
+    expect(() =>
+      createSecretProviderConfigSchema.parse({
+        provider: "bitwarden_secrets_manager",
+        displayName: "Bitwarden",
+        config: { organizationId, region: "AP" },
+      }),
+    ).toThrow();
+    expect(() =>
+      createSecretProviderConfigSchema.parse({
+        provider: "bitwarden_secrets_manager",
+        displayName: "Bitwarden",
+        config: { organizationId, accessToken: "0.abc.def:ghi" },
+      }),
+    ).toThrow();
+  });
+
+  it("accepts the sync setting only for remote vault providers", () => {
+    const organizationId = "11111111-2222-4333-8444-555555555555";
+    expect(() =>
+      createSecretProviderConfigSchema.parse({
+        provider: "bitwarden_secrets_manager",
+        displayName: "Bitwarden",
+        config: { organizationId, projectId: "99999999-aaaa-4bbb-8ccc-dddddddddddd", sync: { enabled: true } },
+      }),
+    ).not.toThrow();
+    expect(() =>
+      createSecretProviderConfigSchema.parse({
+        provider: "aws_secrets_manager",
+        displayName: "AWS",
+        config: { region: "us-east-1", sync: { enabled: true } },
+      }),
+    ).not.toThrow();
+    for (const intervalMinutes of [4, 1441, 7.5]) {
+      expect(() =>
+        createSecretProviderConfigSchema.parse({
+          provider: "aws_secrets_manager",
+          displayName: "AWS",
+          config: { region: "us-east-1", sync: { enabled: true, intervalMinutes } },
+        }),
+      ).toThrow();
+    }
+    expect(() =>
+      createSecretProviderConfigSchema.parse({
+        provider: "aws_secrets_manager",
+        displayName: "AWS",
+        config: { region: "us-east-1", sync: { enabled: true, intervalMinutes: 30 } },
+      }),
+    ).not.toThrow();
+    expect(() =>
+      createSecretProviderConfigSchema.parse({
+        provider: "local_encrypted",
+        displayName: "Local",
+        config: { sync: { enabled: true } },
+      }),
+    ).toThrow();
+    expect(() =>
+      createSecretProviderConfigSchema.parse({
+        provider: "aws_secrets_manager",
+        displayName: "AWS",
+        config: { region: "us-east-1", syncState: { missing: [] } },
+      }),
+    ).toThrow();
+  });
+
   it("accepts origin-only Vault provider vault addresses", () => {
     expect(() =>
       createSecretProviderConfigSchema.parse({

@@ -53,13 +53,16 @@ export function secretsCheck(config: PaperclipConfig, configPath?: string): Chec
   if (provider === "aws_secrets_manager") {
     return withStrictModeNote(awsSecretsManagerCheck(), config);
   }
+  if (provider === "bitwarden_secrets_manager") {
+    return withStrictModeNote(bitwardenSecretsManagerCheck(), config);
+  }
   if (provider !== "local_encrypted") {
     return {
       name: "Secrets adapter",
       status: "fail",
-      message: `${provider} is configured, but this build only supports local_encrypted and aws_secrets_manager`,
+      message: `${provider} is configured, but this build only supports local_encrypted, aws_secrets_manager and bitwarden_secrets_manager`,
       canRepair: false,
-      repairHint: "Run `paperclipai configure --section secrets` and choose local_encrypted or aws_secrets_manager",
+      repairHint: "Run `paperclipai configure --section secrets` and choose local_encrypted, aws_secrets_manager or bitwarden_secrets_manager",
     };
   }
 
@@ -197,6 +200,37 @@ function awsSecretsManagerCheck(): CheckResult {
     name: "Secrets adapter",
     status: "pass",
     message,
+  };
+}
+
+function bitwardenSecretsManagerCheck(): CheckResult {
+  const missing: string[] = [];
+  if (!process.env.PAPERCLIP_SECRETS_BITWARDEN_ORGANIZATION_ID?.trim()) {
+    missing.push("PAPERCLIP_SECRETS_BITWARDEN_ORGANIZATION_ID");
+  }
+  if (
+    !process.env.PAPERCLIP_SECRETS_BITWARDEN_ACCESS_TOKEN?.trim() &&
+    !process.env.PAPERCLIP_SECRETS_BITWARDEN_ACCESS_TOKEN_FILE?.trim()
+  ) {
+    missing.push("PAPERCLIP_SECRETS_BITWARDEN_ACCESS_TOKEN or PAPERCLIP_SECRETS_BITWARDEN_ACCESS_TOKEN_FILE");
+  }
+  if (missing.length > 0) {
+    return {
+      name: "Secrets adapter",
+      status: "fail",
+      message: `Bitwarden Secrets Manager provider is missing config: ${missing.join(", ")}`,
+      canRepair: false,
+      repairHint:
+        `Set ${missing.join(", ")} in the Paperclip server runtime. Do not store the Bitwarden access token in Paperclip secrets.`,
+    };
+  }
+  const writes = process.env.PAPERCLIP_SECRETS_BITWARDEN_PROJECT_ID?.trim()
+    ? "Paperclip-managed writes enabled"
+    : "link-only (set PAPERCLIP_SECRETS_BITWARDEN_PROJECT_ID to let Paperclip create secrets)";
+  return {
+    name: "Secrets adapter",
+    status: "pass",
+    message: `Bitwarden Secrets Manager provider configured from the server runtime environment; ${writes}`,
   };
 }
 

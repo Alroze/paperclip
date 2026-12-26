@@ -35,6 +35,11 @@ export async function promptSecrets(current?: SecretsConfig): Promise<SecretsCon
         hint: "requires runtime AWS credentials and provider env config",
       },
       {
+        value: "bitwarden_secrets_manager" as const,
+        label: "Bitwarden Secrets Manager",
+        hint: "requires a machine-account access token and provider env config",
+      },
+      {
         value: "gcp_secret_manager" as const,
         label: "GCP Secret Manager",
         hint: "requires external adapter integration",
@@ -88,7 +93,9 @@ export async function promptSecrets(current?: SecretsConfig): Promise<SecretsCon
     p.note(
       provider === "aws_secrets_manager"
         ? "AWS credentials must come from the Paperclip server runtime (IAM role/workload identity, AWS_PROFILE/SSO/shared credentials, or short-lived shell env), not from Paperclip company secrets."
-        : `${provider} is not fully wired in this build yet. Keep local_encrypted unless you are actively implementing that adapter.`,
+        : provider === "bitwarden_secrets_manager"
+          ? "Bitwarden needs PAPERCLIP_SECRETS_BITWARDEN_ACCESS_TOKEN (or PAPERCLIP_SECRETS_BITWARDEN_ACCESS_TOKEN_FILE) and PAPERCLIP_SECRETS_BITWARDEN_ORGANIZATION_ID in the Paperclip server runtime. The access token must not be stored in Paperclip company secrets."
+          : `${provider} is not fully wired in this build yet. Keep local_encrypted unless you are actively implementing that adapter.`,
       "Heads up",
     );
   }
