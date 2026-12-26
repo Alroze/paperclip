@@ -6,6 +6,7 @@ import {
 } from "../services/plugin-availability-subscriptions.js";
 import { assertAgentInteraction } from "../services/agent-interaction-policy.js";
 import { isStandardTrustRequest } from "./agent-person-authz.js";
+import { reviewEscalationAgentId } from "../services/review-escalation-agent.js";
 import {
   isCloudSupportSession,
   runsHiddenFromSupportSession,
@@ -17123,10 +17124,20 @@ export function issueRoutes(
         req.body.executionPolicy !== undefined && monitorChanged,
       );
 
+      // Exhausted agent review rounds go to the company's CEO agent (else the
+      // responsible human); only an agent's review decision can exhaust them.
+      const escalationAgentId =
+        expectedStatusVersion === undefined &&
+        existing.status === "in_review" &&
+        actor.actorType === "agent" &&
+        nextExecutionPolicy
+          ? await reviewEscalationAgentId(db, existing.companyId)
+          : null;
       const transition: ReturnType<typeof applyIssueExecutionPolicyTransition> = expectedStatusVersion !== undefined
         ? { patch: {} }
         : applyIssueExecutionPolicyTransition({
         issue: existing,
+        reviewEscalationAgentId: escalationAgentId,
         policy: nextExecutionPolicy,
         previousPolicy: previousExecutionPolicy,
         requestedStatus:

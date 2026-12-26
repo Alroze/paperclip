@@ -53,6 +53,11 @@ type TransitionInput = {
   commentBody?: string | null;
   reviewRequest?: IssueExecutionState["reviewRequest"] | null;
   monitorExplicitlyUpdated?: boolean;
+  /**
+   * The company's CEO agent, preferred over the responsible human when agent
+   * review rounds are exhausted. Resolved by the caller.
+   */
+  reviewEscalationAgentId?: string | null;
 };
 
 type TransitionResult = {
@@ -460,6 +465,31 @@ function reviewEscalationUserId(issue: IssueLike): string | null {
   return null;
 }
 
+/**
+ * Who takes an exhausted review stage: the company's CEO agent, unless it is
+ * a participant of the stage, the reviewer asking for changes, or the return
+ * assignee; else the responsible human.
+ */
+function reviewEscalationPrincipal(input: {
+  issue: IssueLike;
+  stage: IssueExecutionStage;
+  actor: IssueExecutionStagePrincipal | null;
+  returnAssignee: IssueExecutionStagePrincipal | null;
+  escalationAgentId?: string | null;
+}): IssueExecutionStagePrincipal | null {
+  const agentId = input.escalationAgentId?.trim();
+  if (agentId) {
+    const agent: IssueExecutionStagePrincipal = { type: "agent", agentId, userId: null };
+    const usable =
+      !principalsEqual(agent, input.actor) &&
+      !(input.returnAssignee && principalsEqual(agent, input.returnAssignee)) &&
+      !stageHasParticipant(input.stage, agent);
+    if (usable) return agent;
+  }
+  const userId = reviewEscalationUserId(input.issue);
+  return userId ? { type: "user", agentId: null, userId } : null;
+}
+
 function findStageById(policy: IssueExecutionPolicy, stageId: string | null | undefined) {
   if (!stageId) return null;
   return policy.stages.find((stage) => stage.id === stageId) ?? null;
@@ -784,13 +814,13 @@ function applyIssueExecutionStageTransition(input: TransitionInput): TransitionR
       throw unprocessable(`No eligible ${activeStage.type} participant is configured for this issue`);
     }
 
-    // An escalated review is deliberately held by a human who is not in the
-    // stage's configured participants. Re-selecting a configured (agent)
-    // participant would silently undo the escalation on the next unrelated
-    // PATCH, so the hold is sticky until the escalated human decides — their
-    // own decisions fall through to the participant decision branch below.
+    // An escalated review is deliberately held by a principal (the CEO agent
+    // or a human) who is not in the stage's configured participants.
+    // Re-selecting a configured participant would silently undo the
+    // escalation on the next unrelated PATCH, so the hold is sticky until the
+    // escalated reviewer decides — their own decisions fall through to the
+    // participant decision branch below.
     const escalatedHold =
-      currentParticipant.type === "user" &&
       !stageHasParticipant(activeStage, currentParticipant) &&
       (existingState?.changesRequestedCount ?? 0) >= resolveMaxReviewRounds(input.policy);
     if (escalatedHold && !principalsEqual(currentParticipant, actor)) {
@@ -931,15 +961,28 @@ function applyIssueExecutionStageTransition(input: TransitionInput): TransitionR
           outcome: "changes_requested" as const,
           body: input.commentBody.trim(),
         };
-        // Human decisions reset the round counter: the cap exists to stop
-        // unattended agent↔agent ping-pong, not to limit human review.
+        // Human decisions, and decisions by the escalated reviewer, reset the
+        // round counter: the cap exists to stop unattended agent↔agent
+        // ping-pong, not to limit escalated review.
+        const maxRounds = resolveMaxReviewRounds(input.policy);
         const actorIsHuman = actor?.type === "user";
-        const nextRounds = actorIsHuman ? 0 : (existingState.changesRequestedCount ?? 0) + 1;
-        if (!actorIsHuman && nextRounds >= resolveMaxReviewRounds(input.policy)) {
-          const escalationUserId = reviewEscalationUserId(input.issue);
-          if (escalationUserId) {
+        const actorIsEscalatedReviewer =
+          !stageHasParticipant(activeStage, currentParticipant) &&
+          (existingState.changesRequestedCount ?? 0) >= maxRounds;
+        const resetsRounds = actorIsHuman || actorIsEscalatedReviewer;
+        const nextRounds = resetsRounds ? 0 : (existingState.changesRequestedCount ?? 0) + 1;
+        if (!resetsRounds && nextRounds >= maxRounds) {
+          const escalationParticipant = reviewEscalationPrincipal({
+            issue: input.issue,
+            stage: activeStage,
+            actor,
+            returnAssignee: existingState.returnAssignee,
+            escalationAgentId: input.reviewEscalationAgentId,
+          });
+          if (escalationParticipant) {
             // Rounds exhausted: keep the stage pending but hand it to the
-            // responsible human instead of bouncing back to the implementer.
+            // company's CEO agent (else the responsible human) instead of
+            // bouncing back to the implementer.
             // The recorded changes-requested decision carries the reviewer's
             // reasoning; the human approves, requests changes (resetting the
             // counter), or re-scopes.
@@ -948,7 +991,7 @@ function applyIssueExecutionStageTransition(input: TransitionInput): TransitionR
               previous: existingState,
               policy: input.policy,
               stage: activeStage,
-              participant: { type: "user", agentId: null, userId: escalationUserId },
+              participant: escalationParticipant,
               returnAssignee: existingState.returnAssignee,
               reviewRequest: effectiveReviewRequest,
               changesRequestedCount: nextRounds,
