@@ -2504,10 +2504,11 @@ export interface WorkerToHostMethods {
       offset?: number;
       /**
        * Background work only: the agent this call acts for. The host accepts it
-       * only for a non-terminated agent of the company whose issue visibility
-       * then applies (it may include that agent's private issues). Inside an
-       * agent invocation the invoking agent always applies, and any other id
-       * is refused.
+       * only for a non-terminated agent of the company that is the issue's
+       * current assignee and can read it (private issues included); a list
+       * returns only issues assigned to that agent. Inside an agent invocation
+       * the invoking agent's own visibility applies, and any other id is
+       * refused. Refusals look like a missing issue.
        */
       actingAgentId?: string;
     },
@@ -2626,10 +2627,11 @@ export interface WorkerToHostMethods {
       actorRunId?: string | null;
       /**
        * Background work only: the agent this call acts for. The host accepts it
-       * only for a non-terminated agent of the company whose issue visibility
-       * then applies (it may include that agent's private issues). Inside an
-       * agent invocation the invoking agent always applies, and any other id
-       * is refused.
+       * only for a non-terminated agent of the company that is the issue's
+       * current assignee and can read it (private issues included); a list
+       * returns only issues assigned to that agent. Inside an agent invocation
+       * the invoking agent's own visibility applies, and any other id is
+       * refused. Refusals look like a missing issue.
        */
       actingAgentId?: string;
     },
@@ -2647,10 +2649,11 @@ export interface WorkerToHostMethods {
       actorRunId?: string | null;
       /**
        * Background work only: the agent this call acts for. The host accepts it
-       * only for a non-terminated agent of the company whose issue visibility
-       * then applies (it may include that agent's private issues). Inside an
-       * agent invocation the invoking agent always applies, and any other id
-       * is refused.
+       * only for a non-terminated agent of the company that is the issue's
+       * current assignee and can read it (private issues included); a list
+       * returns only issues assigned to that agent. Inside an agent invocation
+       * the invoking agent's own visibility applies, and any other id is
+       * refused. Refusals look like a missing issue.
        */
       actingAgentId?: string;
     },
@@ -2679,10 +2682,11 @@ export interface WorkerToHostMethods {
       actorUserId?: string;
       /**
        * Background work only: the agent this call acts for. The host accepts it
-       * only for a non-terminated agent of the company whose issue visibility
-       * then applies (it may include that agent's private issues). Inside an
-       * agent invocation the invoking agent always applies, and any other id
-       * is refused.
+       * only for a non-terminated agent of the company that is the issue's
+       * current assignee and can read it (private issues included); a list
+       * returns only issues assigned to that agent. Inside an agent invocation
+       * the invoking agent's own visibility applies, and any other id is
+       * refused. Refusals look like a missing issue.
        */
       actingAgentId?: string;
     },

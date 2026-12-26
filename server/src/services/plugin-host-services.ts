@@ -792,8 +792,10 @@ export function buildHostServices(
   //    responsible user exactly as the agent's own run token is.
   //  - Background work (jobs, timers) has no invocation. There the plugin may
   //    name an `actingAgentId` on issues.get/list/createComment/requestWakeup(s).
-  //    The host accepts it only for a non-terminated agent of the same company,
-  //    and the issue must then pass canActorReadIssuePrivacy as that agent.
+  //    The host accepts it only for a non-terminated agent of the same company
+  //    that is the issue's current assignee, and the issue must then pass
+  //    canActorReadIssuePrivacy as that agent. issues.list with it returns only
+  //    issues assigned to that agent. Refusals look like a missing issue.
   //  - Without either, the plugin stays a non-member principal (actor "none").
   const pluginIssuePrivacyNoneActor: AuthorizationActor = { type: "none" };
   const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -822,6 +824,24 @@ export function buildHostServices(
    * agent's visibility).
    */
   const resolvePluginIssuePrivacyActor = async (
+    companyId: string,
+    actingAgentIdInput?: unknown,
+  ): Promise<AuthorizationActor> => (await resolvePluginIssueAccess(companyId, actingAgentIdInput)).actor;
+  /**
+   * Like resolvePluginIssuePrivacyActor, plus `requiredAssigneeAgentId`: set
+   * when an explicit `actingAgentId` was accepted outside an invocation. Such
+   * background access is limited to issues currently assigned to that agent.
+   */
+  const resolvePluginIssueAccess = async (
+    companyId: string,
+    actingAgentIdInput?: unknown,
+  ): Promise<{ actor: AuthorizationActor; requiredAssigneeAgentId: string | null }> => {
+    const actor = await resolvePluginIssueActor(companyId, actingAgentIdInput);
+    const background = !currentPluginInteractionOrigin();
+    const requiredAssigneeAgentId = background && actor.type === "agent" && actor.agentId ? actor.agentId : null;
+    return { actor, requiredAssigneeAgentId };
+  };
+  const resolvePluginIssueActor = async (
     companyId: string,
     actingAgentIdInput?: unknown,
   ): Promise<AuthorizationActor> => {
@@ -916,15 +936,19 @@ export function buildHostServices(
    * Gate for issue writes that never had a non-member privacy gate (comments,
    * wakeups). Without an acting agent they keep their historical behaviour;
    * once an agent actor is in effect (current invocation or an explicit
-   * `actingAgentId`), the issue must be readable by that agent, otherwise the
-   * call fails exactly like a missing issue.
+   * `actingAgentId`), the issue must be readable by that agent (and, for a
+   * background `actingAgentId`, assigned to it), otherwise the call fails
+   * exactly like a missing issue.
    */
   const requireActingAgentCanReadIssue = async (
     issue: Parameters<typeof toIssuePrivacyRow>[0],
     actingAgentId?: unknown,
   ): Promise<void> => {
-    const actor = await resolvePluginIssuePrivacyActor(issue.companyId, actingAgentId);
+    const { actor, requiredAssigneeAgentId } = await resolvePluginIssueAccess(issue.companyId, actingAgentId);
     if (actor.type !== "agent") return;
+    if (requiredAssigneeAgentId && issue.assigneeAgentId !== requiredAssigneeAgentId) {
+      throw new Error("Issue not found");
+    }
     if (issuePrivacyMode() !== "enforce") return;
     if (!(await canActorReadIssuePrivacy(db, actor, toIssuePrivacyRow(issue)))) {
       throw new Error("Issue not found");
@@ -2210,10 +2234,12 @@ export function buildHostServices(
         // actor is the invoking/acting agent when there is one, else the
         // non-member actor (public issues only).
         const { actingAgentId, ...listParams } = params;
-        const readCondition = await issueReadSqlCondition(
-          db,
-          await resolvePluginIssuePrivacyActor(companyId, actingAgentId),
-        );
+        const access = await resolvePluginIssueAccess(companyId, actingAgentId);
+        const privacyCondition = await issueReadSqlCondition(db, access.actor);
+        // A background actingAgentId only reaches issues assigned to that agent.
+        const readCondition = access.requiredAssigneeAgentId
+          ? sql<boolean>`(${privacyCondition} and ${issuesTable.assigneeAgentId} = ${access.requiredAssigneeAgentId})`
+          : privacyCondition;
         const limit = parseWindowValue(params.limit);
         const queried = (await issues.list(companyId, {
           ...(listParams as any),
@@ -2226,9 +2252,10 @@ export function buildHostServices(
       async get(params) {
         const companyId = ensureCompanyId(params.companyId);
         await ensurePluginAvailableForCompany(companyId);
-        const actor = await resolvePluginIssuePrivacyActor(companyId, params.actingAgentId);
+        const { actor, requiredAssigneeAgentId } = await resolvePluginIssueAccess(companyId, params.actingAgentId);
         const issue = await issues.getById(params.issueId);
         if (!inCompany(issue, companyId)) return null;
+        if (requiredAssigneeAgentId && issue.assigneeAgentId !== requiredAssigneeAgentId) return null;
         if (!(await pluginCanReadIssue(issue, actor))) return null;
         return issue as Issue;
       },

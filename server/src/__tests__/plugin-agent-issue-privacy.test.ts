@@ -7,6 +7,7 @@ import {
   companyMemberships,
   createDb,
   heartbeatRuns,
+  issueAccessGrants,
   issueComments,
   issues,
 } from "@paperclipai/db";
@@ -183,6 +184,17 @@ describeEmbeddedPostgres("plugin issue privacy for agent-acting plugins", () => 
         services.issues.get({ issueId: privateIssueId, companyId }))).resolves.toBeNull();
     });
 
+    it("uses the invoking agent's own visibility, not only its assigned issues", async () => {
+      const { companyId, otherAgentId, privateIssueId, openIssueId, services } = await seed();
+      await db.insert(issueAccessGrants).values({
+        issueId: privateIssueId, subjectType: "agent", subjectId: otherAgentId, source: "explicit",
+      });
+      await expect(asInvocation(companyId, otherAgentId, () =>
+        services.issues.get({ issueId: privateIssueId, companyId }))).resolves.toMatchObject({ id: privateIssueId });
+      const listed = await asInvocation(companyId, otherAgentId, () => services.issues.list({ companyId }));
+      expect(listed.map((row) => row.id)).toEqual(expect.arrayContaining([privateIssueId, openIssueId]));
+    });
+
     it("refuses an actingAgentId that differs from the invoking agent", async () => {
       const { companyId, assigneeId, otherAgentId, privateIssueId, services } = await seed();
       await expect(asInvocation(companyId, otherAgentId, () =>
@@ -207,8 +219,6 @@ describeEmbeddedPostgres("plugin issue privacy for agent-acting plugins", () => 
 
       await expect(services.issues.get({ issueId: privateIssueId, companyId, actingAgentId }))
         .resolves.toMatchObject({ id: privateIssueId });
-      const listed = await services.issues.list({ companyId, actingAgentId });
-      expect(listed.map((row) => row.id)).toContain(privateIssueId);
 
       const comment = await services.issues.createComment({
         issueId: privateIssueId, companyId, body: "Orca worker finished", actingAgentId,
@@ -219,6 +229,38 @@ describeEmbeddedPostgres("plugin issue privacy for agent-acting plugins", () => 
 
       const wake = await services.issues.requestWakeup({ issueId: privateIssueId, companyId, actingAgentId });
       expect(wake.queued).toBe(true);
+    });
+
+    it("limits issues.list with actingAgentId to issues assigned to that agent", async () => {
+      const { companyId, assigneeId, otherAgentId, privateIssueId, openIssueId, services } = await seed();
+      const otherOpenId = randomUUID();
+      await db.insert(issues).values({
+        id: otherOpenId, companyId, title: "Someone else's work", status: "todo", priority: "medium",
+        visibility: "open", assigneeAgentId: otherAgentId,
+      });
+      const listed = await services.issues.list({ companyId, actingAgentId: assigneeId });
+      expect(listed.map((row) => row.id)).toEqual([privateIssueId]);
+      expect(listed.map((row) => row.id)).not.toContain(openIssueId);
+      const others = await services.issues.list({ companyId, actingAgentId: otherAgentId });
+      expect(others.map((row) => row.id)).toEqual([otherOpenId]);
+    });
+
+    it("refuses a non-assignee actingAgentId even when that agent can read the issue", async () => {
+      const { companyId, otherAgentId, privateIssueId, openIssueId, services } = await seed();
+      // The other agent may read the private issue (explicit grant) and the open one, but is assigned neither.
+      await db.insert(issueAccessGrants).values({
+        issueId: privateIssueId, subjectType: "agent", subjectId: otherAgentId, source: "explicit",
+      });
+      const actingAgentId = otherAgentId;
+      for (const issueId of [privateIssueId, openIssueId]) {
+        await expect(services.issues.get({ issueId, companyId, actingAgentId })).resolves.toBeNull();
+        await expect(services.issues.createComment({ issueId, companyId, body: "x", actingAgentId }))
+          .rejects.toThrow("Issue not found");
+        await expect(services.issues.requestWakeup({ issueId, companyId, actingAgentId }))
+          .rejects.toThrow("Issue not found");
+        expect(await commentsOn(issueId)).toEqual([]);
+      }
+      expect((await services.issues.list({ companyId, actingAgentId })).map((row) => row.id)).toEqual([]);
     });
 
     it("refuses an actingAgentId that cannot read the private issue", async () => {

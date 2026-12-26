@@ -1440,9 +1440,10 @@ export interface PluginIssueDocumentsClient {
  * Lets background plugin work (jobs, timers: no agent invocation) act with the
  * issue visibility of one agent, so it can reach that agent's private issues.
  * The host accepts `actingAgentId` only for a non-terminated agent of the same
- * company, and the issue must be readable by that agent. Inside an agent
- * invocation the invoking agent's visibility applies automatically; naming a
- * different agent there is refused.
+ * company that is the issue's current assignee and can read it; `list` then
+ * returns only issues assigned to that agent. Refusals look like a missing
+ * issue. Inside an agent invocation the invoking agent's own visibility
+ * applies automatically; naming a different agent there is refused.
  */
 export interface PluginIssueActingAgentOptions {
   actingAgentId?: string;
