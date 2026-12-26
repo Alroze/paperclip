@@ -41,6 +41,9 @@ import { PinnedNavigationList, type PinnedNavigationItem } from "./SortablePinne
 import { companyProjectsQuery } from "@/lib/company-projects-query";
 import { NavigationPinButton, type PinControls } from "./NavigationPinButton";
 import { SidebarProjectTasks } from "./SidebarProjectTasks";
+import { useCompany } from "@/context/CompanyContext";
+import { PluginSlotOutlet } from "@/plugins/slots";
+import { PluginLauncherOutlet } from "@/plugins/launchers";
 
 const NO_AGENTS: readonly Agent[] = [];
 const NO_CHATS: readonly Issue[] = [];
@@ -157,6 +160,8 @@ function SidebarNavigationScrollRegion({
  * or task just because someone visits or switches agents. */
 export function CoordinatorSidebar({ children }: { children?: ReactNode }) {
   const { companyId, userId, agents, chats, session } = useAgentChatNavigation();
+  const { selectedCompany } = useCompany();
+  const pluginContext = { companyId: companyId ?? null, companyPrefix: selectedCompany?.issuePrefix ?? null };
   const unreadChatCount = chats.data?.filter(chat => chat.isUnreadForMe).length ?? 0;
   const pinnedNavigation = usePinnedNavigation(companyId, userId);
   const pinnedTaskIds = useMemo(() => {
@@ -302,6 +307,10 @@ export function CoordinatorSidebar({ children }: { children?: ReactNode }) {
               className="absolute right-3 top-1/2 -translate-y-1/2 rounded-md p-1 text-muted-foreground opacity-0 transition-opacity group-hover/coordinator-new:opacity-100 group-focus-within/coordinator-new:opacity-100 pointer-coarse:opacity-100 hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-ring"><Plus className="size-4" /></button>
           </div>
           <SidebarNavItem className="design-sidebar-item" to="/decisions" label="Inbox" icon={Inbox} badge={attentionCount} badgeLabel="decisions" />
+          <PluginSlotOutlet slotTypes={["sidebar"]} context={pluginContext} className="flex flex-col gap-0.5"
+            itemClassName="text-(length:--text-compact) font-medium" missingBehavior="placeholder" />
+          <PluginLauncherOutlet placementZones={["sidebar"]} context={pluginContext} className="flex flex-col gap-0.5"
+            itemClassName="text-(length:--text-compact) font-medium" />
         </div>
       </div>
       <SidebarNavigationScrollRegion
