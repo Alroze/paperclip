@@ -57,9 +57,12 @@ export async function callProjectTool(input: {
       assigneeAgentId: assigneeActorId ?? (assigneeUserId ? null : input.agentId),
       assigneeUserId,
       // An explicit parent goes through the route's depth placement and
-      // authorization; a conversation itself is never a parent.
+      // authorization; a conversation itself is never a parent. An explicit
+      // JSON null is a top-level task, matching the route's `parentId: null`;
+      // the placeholder strings "null"/"undefined" keep the default.
       parentId: typeof parentTaskId === "string" && parentTaskId
         ? parentTaskId
+        : args.parentTaskId === null ? null
         : (input.conversation ? null : input.issueId),
       // Same rule as the native tool: backlog is honored and never wakes an
       // agent; otherwise unresolved blockers make the task blocked.

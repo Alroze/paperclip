@@ -66,3 +66,27 @@ describe("project creation receipt recovery", () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 });
+
+describe("create_task parent placement over MCP", () => {
+  const issueId = "abcdefab-0000-4000-8000-000000000003";
+  const create = (args: Record<string, unknown>, conversation = false) => callProjectTool({
+    ...input, name: "create_task", conversation, issueId, agentId: "abcdefab-0000-4000-8000-000000000004",
+    arguments: { title: "Follow-up", idempotencyKey: "follow-up", status: "backlog", ...args },
+  });
+  const sentParentIds = async (calls: Array<Record<string, unknown>>) => {
+    const fetch = vi.fn(async (_url: string, _options: RequestInit) => Response.json({ id: "created" }));
+    vi.stubGlobal("fetch", fetch);
+    for (const args of calls) await create(args);
+    return fetch.mock.calls.map((call) => JSON.parse(call[1].body as string).parentId);
+  };
+
+  it("keeps the current task as default parent, treats explicit null as top-level, and keeps a named parent", async () => {
+    expect(await sentParentIds([
+      {},
+      { parentTaskId: null },
+      { parentTaskId: "abcdefab-0000-4000-8000-000000000002" },
+      // Placeholder strings some providers send for absent values keep the default.
+      { parentTaskId: "null" },
+    ])).toEqual([issueId, null, "abcdefab-0000-4000-8000-000000000002", issueId]);
+  });
+});
