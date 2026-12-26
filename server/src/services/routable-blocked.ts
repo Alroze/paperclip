@@ -32,6 +32,8 @@ export async function deliverAgentUnblockNotification(input: {
   }) => Promise<unknown>;
   markNotified: (notifiedAt: Date) => Promise<unknown>;
   onError: (error: unknown) => Promise<unknown>;
+  /** The agent that set the block. An agent naming itself as unblock owner is not woken for it. */
+  actorAgentId?: string | null;
   now?: () => Date;
 }) {
   const { issue } = input;
@@ -43,6 +45,14 @@ export async function deliverAgentUnblockNotification(input: {
   if (owner === "board" || !("agentId" in owner)) return false;
 
   try {
+    if (input.actorAgentId && owner.agentId === input.actorAgentId) {
+      // Waking the agent for its own block would count as live work, move the
+      // issue back to in_progress and start another block round. Record the
+      // notification as delivered without a wake.
+      await input.markNotified((input.now ?? (() => new Date()))());
+      return false;
+    }
+
     await input.wakeup(owner.agentId, {
       source: "automation",
       triggerDetail: "system",
