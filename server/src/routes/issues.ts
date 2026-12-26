@@ -409,6 +409,7 @@ import {
   assertAuthenticated,
   assertBoard,
   assertCompanyAccess,
+  assertSecretDefinitionAdmin,
   getAccessibleResource,
   getActorInfo,
   hasCompanyAccess,
@@ -20696,12 +20697,20 @@ export function issueRoutes(
             }
             await secretProposals.approve(issue.companyId, proposal.id, {
               resolvedByUserId,
+              // The card asks the human to confirm both the binding and the
+              // secret it points at. When that secret is still a pending
+              // proposal, approving it is part of the same decision; without
+              // cascade the service refuses with 409 every time (#14227).
+              // The service checks secret approval rights on that dependency.
+              cascade: Boolean(proposal.secretProposalId),
               assertCanResolve: (lockedProposal, txDb) =>
                 assertCanResolveProposal({
                   db: txDb,
                   actor: req.actor,
                   companyId: issue.companyId,
                   proposal: lockedProposal,
+                  assertSecretDefinitionAdmin: () =>
+                    assertSecretDefinitionAdmin(req, issue.companyId),
                 }),
             });
           }
