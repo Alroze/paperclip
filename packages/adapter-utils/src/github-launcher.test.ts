@@ -507,7 +507,18 @@ process.exit(spawnSync(${JSON.stringify(realGit)}, args, {stdio: "inherit"}).sta
     await exec(realGit, ["init", "-q", path.join(root, "pushurl")]);
     await exec(realGit, ["-C", path.join(root, "pushurl"), "remote", "add", "origin", ado]);
     await exec(realGit, ["-C", path.join(root, "pushurl"), "config", "remote.origin.pushurl", "https://github.com/org/repo.git"]);
+    await exec(realGit, ["init", "-q", path.join(root, "pushrewrite")]);
+    await exec(realGit, ["-C", path.join(root, "pushrewrite"), "remote", "add", "origin", "https://mirror.example.test/org/repo.git"]);
+    await exec(realGit, ["-C", path.join(root, "pushrewrite"), "config", "url.https://github.com/org/.pushInsteadOf", "https://mirror.example.test/org/"]);
+    await exec(realGit, ["init", "-q", path.join(root, "pushalias")]);
+    await exec(realGit, ["-C", path.join(root, "pushalias"), "remote", "add", "origin", ado]);
+    await exec(realGit, ["-C", path.join(root, "pushalias"), "config", "remote.origin.pushurl", "gh:org/private"]);
+    await exec(realGit, ["-C", path.join(root, "pushalias"), "config", "url.https://github.com/.insteadOf", "gh:"]);
     for (const args of [
+      ["-C", "pushalias", "push", "origin", "main"],
+      ["-C", "ado", "push", "--repo=https://github.com/org/private.git", "main"],
+      ["-C", "ado", "push", "--repo", "https://github.com/org/private.git", "main"],
+      ["-C", "pushrewrite", "push", "origin", "main"],
       ["-C", "mixed", "fetch", "origin"],
       ["-C", "alias", "fetch"],
       ["-C", "modules", "fetch"],
@@ -516,6 +527,12 @@ process.exit(spawnSync(${JSON.stringify(realGit)}, args, {stdio: "inherit"}).sta
       ["-C", "ado", "fetch", "--recurse-submodules"],
       ["clone", "https://github.com/org/repo.git", "copy2"],
       ["clone", "--mirror", ado, "copy3"],
+      ["clone", "--config=url.https://github.com/.insteadOf=https://mirror.example.test/", "https://mirror.example.test/org/private.git", "copy6"],
+      ["clone", "-c", "url.https://github.com/.insteadOf=https://mirror.example.test/", "https://mirror.example.test/org/private.git", "copy7"],
+      ["clone", "https://%67ithub.com/org/private.git", "copy8"],
+      ["clone", "https://%47%49%54%48%55%42.com/org/private.git", "copy9"],
+      ["clone", "--recursive", ado, "copy4"],
+      ["clone", "--recursive=lib", ado, "copy5"],
     ]) {
       const result = await git(...args);
       expect(result.posts, args.join(" ")).toBe(1);
