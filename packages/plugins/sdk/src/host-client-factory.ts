@@ -159,6 +159,13 @@ export interface HostServices {
     ): Promise<string>;
   };
 
+  connections: {
+    list(params: WorkerToHostMethods["connections.list"][0]): Promise<WorkerToHostMethods["connections.list"][1]>;
+    getCredential(
+      params: WorkerToHostMethods["connections.getCredential"][0],
+    ): Promise<WorkerToHostMethods["connections.getCredential"][1]>;
+  };
+
   /** Provides `environmentTasks.reportStartupStage`. */
   environmentTasks: {
     reportStartupStage(params: WorkerToHostMethods["environmentTasks.reportStartupStage"][0]): Promise<void>;
@@ -425,6 +432,8 @@ const METHOD_CAPABILITY_MAP: Record<WorkerToHostMethodName, PluginCapability | n
 
   // Secrets
   "secrets.resolve": "secrets.read-ref",
+  "connections.list": "connectors.provide",
+  "connections.getCredential": "connections.credentials.read",
 
   // Activity
   "activity.log": "activity.log.write",
@@ -803,6 +812,13 @@ export function createHostClientHandlers(
     "secrets.resolve": gated("secrets.resolve", async (params, context) => {
       const companyId = resolveRequiredCompanyId("secrets.resolve", params, context);
       return services.secrets.resolve({ ...params, companyId }, context);
+    }),
+
+    "connections.list": gated("connections.list", async (params) => {
+      return services.connections.list(params);
+    }),
+    "connections.getCredential": gated("connections.getCredential", async (params) => {
+      return services.connections.getCredential(params);
     }),
 
     // Activity

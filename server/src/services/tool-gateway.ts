@@ -6976,6 +6976,61 @@ export function createToolGatewayService(
     );
   }
 
+  type PluginApiKeyCredential = { kind: "api_key"; value: string; values: Record<string, string> };
+
+  async function resolvePluginApiKeyCredential(
+    session: ToolGatewaySession,
+    connection: typeof toolConnections.$inferSelect,
+    grant: typeof connectionGrants.$inferSelect,
+  ): Promise<PluginApiKeyCredential> {
+    const refs = grant.credentialSecretRefs.filter((candidate) => candidate.configPath.startsWith("credentials."));
+    if (refs.length === 0) throw new ToolGatewayHttpError(409, "Reconnect this connection to add its credential.", "grant_credential_missing");
+    const values: Record<string, string> = {};
+    for (const ref of refs) {
+      values[ref.configPath.slice("credentials.".length)] = await resolveGrantSecretValue(session, connection, grant, ref);
+    }
+    return { kind: "api_key", value: values[refs[0]!.configPath.slice("credentials.".length)]!, values };
+  }
+
+  async function resolvePluginOAuthCredential(
+    session: ToolGatewaySession,
+    connection: typeof toolConnections.$inferSelect,
+    grant: typeof connectionGrants.$inferSelect,
+  ): Promise<{ kind: "oauth"; accessToken: string; expiresAt?: string }> {
+    let fresh = grant;
+    if (options.oauthGrantRefresher && connection.credentialSource === "paperclip_vault") {
+      try {
+        fresh = await options.oauthGrantRefresher({
+          companyId: connection.companyId,
+          connectionId: connection.id,
+          grantId: grant.id,
+          actor: {
+            actorType: session.actorType ?? (session.agentId ? "agent" : "system"),
+            actorId: session.actorId ?? session.agentId,
+          },
+          issueId: session.issueId,
+          heartbeatRunId: session.runId,
+        });
+      } catch (error) {
+        if (error instanceof ToolGatewayHttpError) throw error;
+        const record = asRecord(error);
+        const details = asRecord(record?.details) ?? {};
+        throw new ToolGatewayHttpError(
+          typeof record?.status === "number" ? record.status : 502,
+          error instanceof Error ? error.message : "OAuth authorization could not be refreshed",
+          typeof details.code === "string" ? details.code : "oauth_refresh_failed",
+          { ...details, connectionId: connection.id, grantId: grant.id },
+        );
+      }
+    }
+    const accessRef = fresh.credentialSecretRefs.find((ref) => ref.configPath === "oauth.access_token");
+    if (!accessRef) throw new ToolGatewayHttpError(409, "Reconnect this connection to sign in again.", "grant_credential_missing");
+    const accessToken = await resolveGrantSecretValue(session, connection, fresh, accessRef);
+    const grantOauth = asRecord(asRecord(fresh.providerTenant)?.oauth) ?? {};
+    const expiresAt = typeof grantOauth.accessTokenExpiresAt === "string" ? grantOauth.accessTokenExpiresAt : undefined;
+    return { kind: "oauth", accessToken, ...(expiresAt ? { expiresAt } : {}) };
+  }
+
   async function runPluginConnectionTool(
     session: ToolGatewaySession,
     toolName: string,
@@ -6985,11 +7040,11 @@ export function createToolGatewayService(
     executionTimeoutMs: number,
   ) {
     const grant = await resolveConnectionGrant(session, connection);
-    let credential: { kind: "api_key"; value: string } | undefined;
-    if (connection.authKind === "api_key") {
-      const ref = grant.credentialSecretRefs.find((candidate) => candidate.configPath.startsWith("credentials."));
-      if (!ref) throw new ToolGatewayHttpError(409, "Reconnect this connection to add its credential.", "grant_credential_missing");
-      credential = { kind: "api_key", value: await resolveGrantSecretValue(session, connection, grant, ref) };
+    let credential: PluginApiKeyCredential | { kind: "oauth"; accessToken: string; expiresAt?: string } | undefined;
+    if (connection.authKind === "oauth") {
+      credential = await resolvePluginOAuthCredential(session, connection, grant);
+    } else if (connection.authKind === "api_key") {
+      credential = await resolvePluginApiKeyCredential(session, connection, grant);
     }
     let result: Awaited<ReturnType<typeof executePluginConnectionWorkerTool>>;
     try {
@@ -13679,7 +13734,65 @@ export function createToolGatewayService(
     await reflectToolActionInteractionLifecycle(expired);
   });
 
+  async function resolvePluginConnectionCredential(input: {
+    pluginKey: string;
+    pluginId: string;
+    companyId: string;
+    connectionId: string;
+  }): Promise<
+    | PluginApiKeyCredential
+    | { kind: "oauth"; accessToken: string; expiresAt?: string }
+    | null
+  > {
+    const [connection] = await db.select().from(toolConnections).where(and(
+      eq(toolConnections.companyId, input.companyId),
+      eq(toolConnections.id, input.connectionId),
+    ));
+    const identity = connection ? pluginConnectionIdentity(connection) : null;
+    if (!connection || !identity || identity.pluginKey !== input.pluginKey) {
+      throw new ToolGatewayHttpError(404, "Connection not found", "connection_not_found");
+    }
+    if (connection.credentialPolicy !== "shared") {
+      throw new ToolGatewayHttpError(
+        403,
+        "Only company-owned connections are available to background plugin work",
+        "personal_connection_not_available",
+      );
+    }
+    if (!connection.enabled || connection.status === "archived") {
+      throw new ToolGatewayHttpError(409, "This connection is not active", "connection_inactive");
+    }
+    const [grant] = await db.select().from(connectionGrants).where(and(
+      eq(connectionGrants.companyId, connection.companyId),
+      eq(connectionGrants.connectionId, connection.id),
+      eq(connectionGrants.status, "active"),
+      isNull(connectionGrants.subjectUserId),
+    )).orderBy(desc(connectionGrants.createdAt)).limit(1);
+    if (!grant) {
+      throw new ToolGatewayHttpError(409, "This connection has no active authorization", "grant_missing");
+    }
+    const session = {
+      id: `plugin:${input.pluginId}`,
+      token: "",
+      companyId: connection.companyId,
+      agentId: null,
+      runId: null,
+      issueId: null,
+      projectId: null,
+      actorType: "plugin",
+      actorId: input.pluginId,
+      createdAt: new Date(),
+      expiresAt: new Date(Date.now() + 60_000),
+    } satisfies ToolGatewaySession;
+    if (connection.authKind === "oauth") return resolvePluginOAuthCredential(session, connection, grant);
+    if (connection.authKind === "api_key") {
+      return resolvePluginApiKeyCredential(session, connection, grant);
+    }
+    return null;
+  }
+
   return {
+    resolvePluginConnectionCredential,
     async recordRuntimeMcpDeliveryDiagnostic(input: {
       companyId: string;
       agentId: string;

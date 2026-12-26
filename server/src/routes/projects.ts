@@ -11,6 +11,7 @@ import { museExternalAgents, withExternalExecutionAdmission } from "../modules/e
 import { parseNativeExecutionInput } from "../vendor/paperclip-runner/index.js";
 import { persistActivity, publishActivity } from "../services/activity-log.js";
 import { z } from "zod";
+import { listProjectGitSourceProviders, normalizeProjectGitSourceUrl, resolveProjectGitSources } from "../services/project-git-sources.js";
 import { normalizeProjectRepositoryUrl, resolveProjectRepositorySelection } from "../services/project-repositories.js";
 import { toolAccessService } from "../services/tool-access.js";
 import { Router, type Request, type Response } from "express";
@@ -416,6 +417,43 @@ export function projectRoutes(db: Db) {
       companyId: project.companyId, actorType: actor.actorType, actorId: actor.actorId,
       action: "project.repositories_updated", entityType: "project", entityId: project.id,
       details: { repositoryIds: repositories.map((repo) => repo.id), ...(defaultRepositoryId ? { defaultRepositoryId } : {}) },
+    });
+    res.json(updated);
+  });
+
+  router.get("/companies/:companyId/git-source-providers", async (req, res) => {
+    const companyId = req.params.companyId as string;
+    assertCompanyAccess(req, companyId);
+    res.json(await listProjectGitSourceProviders(db, companyId));
+  });
+
+  router.put("/projects/:id/git-sources", validate(z.object({
+    sources: z.array(z.object({
+      url: z.string().trim().min(1).max(2048),
+      name: z.string().trim().min(1).max(200).optional(),
+      providerKey: z.string().trim().min(1).max(40).optional(),
+    }).strict()).max(50),
+    defaultUrl: z.string().trim().min(1).max(2048).optional(),
+  }).strict()), async (req, res) => {
+    assertBoard(req);
+    const project = await getAccessibleResource(req, res, svc.getById(req.params.id as string), "Project not found");
+    if (!project) return;
+    if (!(await assertProjectReadAllowed(req, res, project))) return;
+    if (!(await assertProjectWorkspaceWriteAllowed(req, res, project))) return;
+    const sources = await resolveProjectGitSources(db, project.companyId, req.body.sources);
+    const defaultSourceId = req.body.defaultUrl ? normalizeProjectGitSourceUrl(req.body.defaultUrl).url.toLowerCase() : undefined;
+    if (defaultSourceId && !sources.some((source) => source.id === defaultSourceId)) {
+      throw badRequest("defaultUrl must be one of sources");
+    }
+    const updated = await svc.replaceGitSources(project.id, sources, defaultSourceId);
+    const actor = getActorInfo(req);
+    await logActivity(db, {
+      companyId: project.companyId, actorType: actor.actorType, actorId: actor.actorId,
+      action: "project.git_sources_updated", entityType: "project", entityId: project.id,
+      details: {
+        sources: sources.map((source) => ({ url: source.url, providerKey: source.providerKey })),
+        ...(defaultSourceId ? { defaultUrl: defaultSourceId } : {}),
+      },
     });
     res.json(updated);
   });

@@ -1651,6 +1651,8 @@ export const PLUGIN_CAPABILITIES = [
   "external.objects.read",
   "external.objects.write",
   "external.objects.refresh",
+  "git.credentials.provide",
+  "git.pull-requests.resolve",
   // Plugin State
   "plugin.state.read",
   "plugin.state.write",
@@ -1693,6 +1695,7 @@ export const PLUGIN_CAPABILITIES = [
    * bounds, and restricts selection strictly to operator-trusted plugins.
    */
   "inspection.authority.provide",
+  "connections.credentials.read",
   // UI
   "instance.settings.register",
   "ui.sidebar.register",

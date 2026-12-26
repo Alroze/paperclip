@@ -141,6 +141,12 @@ import type {
   PluginEnvironmentValidateConfigParams,
   PluginEnvironmentValidationResult,
   DetectExternalObjectsParams,
+  PluginGitCredentialRequest,
+  PluginGitCredentialResult,
+  ResolvePullRequestParams,
+  FindPullRequestsParams,
+  FindPullRequestsResult,
+  PluginPullRequestRecord,
   DetectExternalObjectsResult,
   ResolveExternalObjectParams,
   PluginExternalObjectResolveResult,
@@ -438,6 +444,29 @@ export interface PluginDefinition {
    * idempotent external operations; deletion events remain available after the row is gone.
    */
   onResourceLifecycle?(event: ResourceLifecycleEvent): Promise<ResourceLifecycleResult>;
+
+  /**
+   * Return a short-lived credential for git operations against a host declared
+   * in `gitProviders`, or null when no credential is available. The host never
+   * persists the result. Requires `git.credentials.provide`.
+   */
+  onResolveGitCredential?(
+    params: PluginGitCredentialRequest,
+  ): Promise<PluginGitCredentialResult | null>;
+
+  /**
+   * Return the current state of one pull request on a host declared in
+   * `gitProviders`, or null when it does not exist. Requires
+   * `git.pull-requests.resolve`.
+   */
+  onResolvePullRequest?(params: ResolvePullRequestParams): Promise<PluginPullRequestRecord | null>;
+
+  /**
+   * Return pull requests whose head is the given commit in a repository on a
+   * host declared in `gitProviders`. Set `complete` to false when the answer
+   * may omit pull requests. Requires `git.pull-requests.resolve`.
+   */
+  onFindPullRequests?(params: FindPullRequestsParams): Promise<FindPullRequestsResult>;
 
   /** Propose a member from host-authorized candidates. Requires ai.connections.route. */
   onRouteAiConnection?(params: AiConnectionRouterRequest): Promise<AiConnectionRouterResult>;

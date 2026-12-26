@@ -1,5 +1,6 @@
 import { ProjectGitConnectionChoice } from "./ProjectGitConnectionChoice";
 import { LegacyProjectRepository } from "./LegacyProjectRepository";
+import { ProjectGitSources } from "./ProjectGitSources";
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { Project, ProjectRepository } from "@paperclipai/shared";
@@ -64,7 +65,8 @@ export function ProjectRepositories({ project }: { project: Project }) {
     {dirty && needsBackgroundAccess && authorizationView.kind === "error" && <QueryErrorState size="inline" error={authorizationView.error} action="check GitHub access" onRetry={authorizationView.retry} retrying={authorizationView.isFetching} />}
     {dirty && needsGitConsent && <ProjectGitConnectionChoice companyId={project.companyId} value={gitGrantId} onChange={setGitGrantId} onConnect={() => setConnecting(true)}
       repositoryIds={current.filter(repo => repo.private).map(repo => repo.id)} disabled={save.isPending} />}
-    {project.workspaces.filter((workspace) => workspace.repoUrl && !workspace.metadata?.githubRepositoryId).map((workspace) => <LegacyProjectRepository key={workspace.id} workspace={workspace} projectRef={project.urlKey} />)}
+    {project.workspaces.filter((workspace) => workspace.repoUrl && !workspace.metadata?.githubRepositoryId && !workspace.metadata?.gitSourceId).map((workspace) => <LegacyProjectRepository key={workspace.id} workspace={workspace} projectRef={project.urlKey} />)}
+    <ProjectGitSources project={project} />
     <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border pt-4">
       {save.status === "error" && <p role="alert" className="mr-auto text-sm text-destructive">{describeError(save.error).body}</p>}
       {save.isSuccess && <span role="status" className="mr-auto text-sm text-muted-foreground">Changes saved</span>}

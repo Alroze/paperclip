@@ -48,7 +48,7 @@ const GIT_CREDENTIAL_HELPER =
 
 export type GitCredential = {
   token: string;
-  source: "managed_connection" | "company_secret" | "server_env";
+  source: "managed_connection" | "company_secret" | "server_env" | "plugin_provider";
   /** The company-secret name the token came from; null for a server-environment token. */
   secretName: string | null;
   githubIdentity?: { userId: string; login: string };
@@ -112,6 +112,58 @@ export function scrubGitCredentialText(text: string): string {
   return text
     .replace(/([a-z][a-z0-9+.-]*:\/\/)[^/@\s]+@/gi, "$1***@")
     .replace(/([a-z][a-z0-9+.-]*:\/\/[^\s"'?]*)\?[^\s"']*/gi, "$1?***");
+}
+
+export const GIT_CREDENTIAL_USERNAME_ENV_KEY = "PAPERCLIP_GIT_USERNAME";
+
+export type PluginGitAuthMaterial =
+  | { kind: "token"; username: string; token: string }
+  | { kind: "header"; authorizationHeader: string };
+
+function gitConfigEnv(entries: ReadonlyArray<readonly [string, string]>): Record<string, string> {
+  return {
+    GIT_CONFIG_COUNT: String(entries.length),
+    ...Object.fromEntries(entries.flatMap(([key, value], index) => [
+      [`GIT_CONFIG_KEY_${index}`, key],
+      [`GIT_CONFIG_VALUE_${index}`, value],
+    ])),
+  };
+}
+
+export function buildPluginGitAuthInvocation(host: string, material: PluginGitAuthMaterial): GitAuthInvocation {
+  if (!/^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/.test(host)) throw new Error("Unsupported git credential host");
+  const scope = `https://${host}`;
+  if (material.kind === "header") {
+    return {
+      configArgs: ["-c", "credential.helper=", "-c", `credential.${scope}.helper=`],
+      env: {
+        GIT_TERMINAL_PROMPT: "0",
+        ...gitConfigEnv([
+          ["credential.helper", ""],
+          [`credential.${scope}.helper`, ""],
+          [`http.${scope}/.extraHeader`, `Authorization: ${material.authorizationHeader}`],
+        ]),
+      },
+      source: "plugin_provider",
+      secretName: null,
+    };
+  }
+  const helper =
+    `!f() { ok=; proto=; while IFS= read -r l && [ -n "$l" ]; do case "$l" in host=${host}) ok=1;; protocol=https) proto=1;; esac; done; if [ "$1" = get ] && [ -n "$ok" ] && [ -n "$proto" ]; then printf 'username=%s\\npassword=%s\\n' "$${GIT_CREDENTIAL_USERNAME_ENV_KEY}" "$${GIT_CREDENTIAL_TOKEN_ENV_KEY}"; fi; }; f`;
+  return {
+    configArgs: ["-c", "credential.helper=", "-c", `credential.${scope}.helper=${helper}`],
+    env: {
+      [GIT_CREDENTIAL_TOKEN_ENV_KEY]: material.token,
+      [GIT_CREDENTIAL_USERNAME_ENV_KEY]: material.username,
+      GIT_TERMINAL_PROMPT: "0",
+      ...gitConfigEnv([
+        ["credential.helper", ""],
+        [`credential.${scope}.helper`, helper],
+      ]),
+    },
+    source: "plugin_provider",
+    secretName: null,
+  };
 }
 
 export function buildGitAuthInvocation(credential: GitCredential): GitAuthInvocation {
@@ -180,7 +232,9 @@ export function describeGitAuthFailure(input: {
     return null;
   }
   if (input.used) {
-    const label = input.used.secretName
+    const label = input.used.source === "plugin_provider"
+      ? "the credential supplied by the git provider plugin"
+      : input.used.secretName
       ? `the ${input.used.secretName} company-secret GitHub credential`
       : input.used.source === "managed_connection"
         ? "the resolved GitHub connection"
@@ -290,6 +344,7 @@ export function createGitRemoteAuthProvider(
   const env = deps?.env ?? process.env;
   const secretNames = deps?.secretNames ?? DEFAULT_GITHUB_TOKEN_SECRET_NAMES;
   let credentialPromise: Promise<GitCredential | null> | null = null;
+  let pluginResolver: Promise<GitRemoteAuthProvider> | null = null;
 
   const resolveCredential = async (): Promise<GitCredential | null> => {
     // Unit callers historically pass a null DB through the typed test seam. Production
@@ -328,7 +383,12 @@ export function createGitRemoteAuthProvider(
   };
 
   return async (remoteUrl: string) => {
-    if (!isSupportedGitHubRemoteUrl(remoteUrl)) return null;
+    if (!isSupportedGitHubRemoteUrl(remoteUrl)) {
+      if (!db) return null;
+      pluginResolver ??= import("./plugin-git-credential-broker.js").then((broker) =>
+        broker.createPluginGitCredentialResolver(db, companyId, context));
+      return (await pluginResolver)(remoteUrl);
+    }
     if (db && context?.heartbeatRunId && context.agentId) {
       const [run] = await db.select({ contextId: heartbeatRuns.activeIdentityContextId }).from(heartbeatRuns).where(and(
         eq(heartbeatRuns.id, context.heartbeatRunId), eq(heartbeatRuns.companyId, companyId), eq(heartbeatRuns.agentId, context.agentId),

@@ -104,6 +104,44 @@ describe("plugin app credentials", () => {
     expect(pluginManifestV1Schema.safeParse({ ...manifest, apps: [app] }).success).toBe(false);
   });
 
+  describe("customer-supplied OAuth", () => {
+    const oauthMethod = (overrides: Record<string, unknown> = {}) => ({
+      ...structuredClone(circleback.methods[0]!),
+      transport: "plugin",
+      auth: "oauth",
+      ownershipModes: ["customer"],
+      tools: { kind: "dynamic" },
+      tenantFields: [{ key: "tenantId", label: "Tenant", type: "text", required: true, placeholder: "contoso.onmicrosoft.com" }],
+      defaults: {
+        authorizationEndpoint: "https://login.example.com/{tenantId}/oauth2/v2.0/authorize",
+        tokenEndpoint: "https://login.example.com/{tenantId}/oauth2/v2.0/token",
+        scopesHint: ["offline_access"],
+      },
+      ...overrides,
+    });
+    const withMethod = (method: unknown) => ({ ...structuredClone(circleback), methods: [method] });
+
+    it("accepts a plugin-served method that signs in with customer OAuth endpoints", () => {
+      const r = appDefinitionSchema.safeParse(withMethod(oauthMethod()));
+      expect(r.success ? [] : r.error.issues).toEqual([]);
+    });
+
+    it("rejects Paperclip-managed OAuth strategies for plugin-served methods", () => {
+      const result = appDefinitionSchema.safeParse(withMethod(oauthMethod({
+        oauthStrategy: "paperclip_cloud_connector",
+        connectorProfile: "gmail.draft",
+      })));
+      expect(result.success).toBe(false);
+    });
+
+    it("requires both OAuth endpoints for a plugin-served OAuth method", () => {
+      const result = appDefinitionSchema.safeParse(withMethod(oauthMethod({
+        defaults: { authorizationEndpoint: "https://login.example.com/authorize" },
+      })));
+      expect(result.success).toBe(false);
+    });
+  });
+
   it("rejects a plugin id and slug too long for the connect API", () => {
     expect(pluginManifestV1Schema.safeParse({ ...manifest, id: `a${"b".repeat(150)}` }).success).toBe(false);
   });

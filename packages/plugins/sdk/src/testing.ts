@@ -2628,6 +2628,16 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
         connectorToolListers.set(appSlug, fn);
       },
     },
+    connections: {
+      async list() {
+        requireCapability(manifest, capabilitySet, "connectors.provide");
+        return [];
+      },
+      async getCredential() {
+        requireCapability(manifest, capabilitySet, "connections.credentials.read");
+        return null;
+      },
+    },
     metrics: {
       async write(name, value, tags) {
         requireCapability(manifest, capabilitySet, "metrics.write");

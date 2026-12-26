@@ -533,6 +533,7 @@ export const connectToolAppSchema = z.object({
   link: z.string().trim().url().max(2000).optional(),
   name: z.string().trim().min(1).max(160).optional(),
   credentialValues: z.record(z.string().trim().min(1).max(200), z.string().min(1)).optional(),
+  credentialSecretIds: z.record(z.string().trim().min(1).max(200), z.string().guid()).optional(),
   configValues: z.record(z.string().trim().min(1).max(200), z.unknown()).optional(),
   applicationId: z.string().guid().optional(),
   /** Pending connection request this setup should resolve after authorization. */
@@ -605,7 +606,9 @@ export const probeGenericMcpSchema = z.object({
 export type ProbeGenericMcp = z.infer<typeof probeGenericMcpSchema>;
 
 export const reconnectToolAppSchema = z.object({
-  credentialValues: z.record(z.string().trim().min(1).max(200), z.string().min(1)),
+  credentialValues: z.record(z.string().trim().min(1).max(200), z.string().min(1)).default({}),
+  credentialSecretIds: z.record(z.string().trim().min(1).max(200), z.string().guid()).optional(),
+  settings: z.record(z.string(), z.unknown()).optional(),
 });
 
 export type ReconnectToolApp = z.infer<typeof reconnectToolAppSchema>;

@@ -2,6 +2,7 @@ import type {
   Project,
   ProjectAccessMember,
   ProjectRepositoryOptions,
+  ProjectGitSourceProvider,
   ProjectEnvironmentOptions,
   ProjectGitAuthorization,
   ProjectWorkspace,
@@ -31,6 +32,9 @@ export const projectsApi = {
   setGitAuthorization: (id: string, grantId: string | null) => api.put<ProjectGitAuthorization>(projectPath(id, undefined, "/git-authorization"), { grantId }),
   repositoryOptions: (companyId: string) => api.get<ProjectRepositoryOptions>(`/companies/${companyId}/project-repositories`),
   setRepositories: (id: string, repositoryIds: string[], gitAuthorizationGrantId?: string, defaultRepositoryId?: string) => api.put<Project>(projectPath(id, undefined, "/repositories"), { repositoryIds, ...(gitAuthorizationGrantId ? { gitAuthorizationGrantId } : {}), ...(defaultRepositoryId ? { defaultRepositoryId } : {}) }),
+  gitSourceProviders: (companyId: string) => api.get<ProjectGitSourceProvider[]>(`/companies/${companyId}/git-source-providers`),
+  setGitSources: (id: string, sources: Array<{ url: string; name?: string; providerKey?: string }>, defaultUrl?: string) =>
+    api.put<Project>(projectPath(id, undefined, "/git-sources"), { sources, ...(defaultUrl ? { defaultUrl } : {}) }),
   list: (companyId: string, opts: { includeArchived?: boolean } = {}) => {
     const params = new URLSearchParams();
     if (opts.includeArchived) params.set("includeArchived", "true");

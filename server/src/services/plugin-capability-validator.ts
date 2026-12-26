@@ -131,6 +131,8 @@ const OPERATION_CAPABILITIES: Record<string, readonly PluginCapability[]> = {
   "webhooks.receive": ["webhooks.receive"],
   "http.request": ["http.outbound"],
   "secrets.resolve": ["secrets.read-ref"],
+  "connections.list": ["connectors.provide"],
+  "connections.getCredential": ["connections.credentials.read"],
 
   // Agent tools
   "agent.tools.register": ["agent.tools.register"],
@@ -490,6 +492,13 @@ export function pluginCapabilityValidator(): PluginCapabilityValidator {
             allMissing.push(requiredCap);
           }
         }
+      }
+
+      if (
+        (manifest.gitProviders?.length ?? 0) > 0 &&
+        !declared.has("git.credentials.provide") && !declared.has("git.pull-requests.resolve")
+      ) {
+        allMissing.push("git.credentials.provide");
       }
 
       if ((manifest.objectReferences?.length ?? 0) > 0) {

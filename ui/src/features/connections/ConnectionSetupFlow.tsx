@@ -100,7 +100,9 @@ import { RadioCardGroup } from "@/components/ui/radio-card";
 import { toolsApi } from "@/api/tools";
 import { agentsApi } from "@/api/agents";
 import { appCopyFor, credentialFieldLabel } from "@/lib/app-gallery-copy";
-import { JsonSchemaForm, validateJsonSchemaForm, type JsonSchemaNode } from "@/components/JsonSchemaForm";
+import { CredentialFieldInput } from "./CredentialFieldInput";
+import { splitCredentialInputs } from "./credentialInputs";
+import { JsonSchemaForm, getDefaultValues, validateJsonSchemaForm, type JsonSchemaNode } from "@/components/JsonSchemaForm";
 import { partitionCredentialAgents } from "./credential-access-badges";
 import { AgentIdentityChipContent, agentIdentityChipClass } from "@/components/agents/AgentIdentityChip";
 import { AgentMultiSelect, AgentSelect, type AgentMultiSelectOption } from "@/components/AgentMultiSelect";
@@ -1697,7 +1699,13 @@ function StandardConnectionSetupFlow({
           ...(connectionMethodKey ? { connectionMethodKey } : {}),
           name: connectionName,
           credentialSource,
-          ...(credentialSource === "paperclip_vault" ? { credentialValues: credentials } : {}),
+          ...(credentialSource === "paperclip_vault" ? (() => {
+            const split = splitCredentialInputs(credentials);
+            return {
+              credentialValues: split.credentialValues,
+              ...(Object.keys(split.credentialSecretIds).length > 0 ? { credentialSecretIds: split.credentialSecretIds } : {}),
+            };
+          })() : {}),
           ...(selectedMethod?.settingsSchema ? { settings: pluginSettings } : {}),
           ...(credentialSource === "vercel_connect"
             ? { vercelConnect: { connector: vercelConnector.trim() } }
@@ -3940,6 +3948,13 @@ function KeyStep({
   const configFields = allConfigFields.filter((field) => !field.hidden);
   const standardConfigFields = configFields.filter((field) => field.advanced !== true);
   const advancedConfigFields = configFields.filter((field) => field.advanced === true);
+  const [pluginSettingsTouched, setPluginSettingsTouched] = useState(false);
+  const settingsDefaultsKey = method?.settingsSchema && Object.keys(pluginSettings).length === 0 ? method.key : "";
+  useEffect(() => {
+    if (!settingsDefaultsKey || !method?.settingsSchema || !onPluginSettingsChange) return;
+    const defaults = getDefaultValues(method.settingsSchema as JsonSchemaNode);
+    if (Object.keys(defaults).length > 0) onPluginSettingsChange(defaults);
+  }, [settingsDefaultsKey]);
   const pluginSettingsErrors = method?.settingsSchema
     ? validateJsonSchemaForm(method.settingsSchema as JsonSchemaNode, pluginSettings)
     : {};
@@ -3994,6 +4009,7 @@ function KeyStep({
   );
   const usingCustomOAuth = method?.key === customerOAuthMethod?.key;
   const customOAuthFieldsId = useId();
+  const methodSelectionInline = capabilityGroups.length <= 1 && capabilityMethods.length > 1 && !managedOAuthMethod;
   const authenticationSelection = managedOAuthMethod && customerOAuthMethod && capabilityMethods.length === 2 ? (
     <Button
       type="button"
@@ -4023,6 +4039,7 @@ function KeyStep({
         options={capabilityMethods.map((candidate) => ({
           value: candidate.key,
           title: candidate.label ?? (candidate.auth === "oauth" ? `Sign in with ${entry.name}` : "Use an API key"),
+          description: candidate.whenToUse,
         }))}
       />
       {!method && <p className="mt-2 text-xs text-muted-foreground">Choose a connection method to continue.</p>}
@@ -4030,14 +4047,14 @@ function KeyStep({
   ) : null;
   const hasAdvancedSettings = advancedConfigFields.length > 0
     || optionalCustomerOAuthClient
-    || hasAlternateMethods;
+    || (hasAlternateMethods && !methodSelectionInline);
   // Keep the disclosure open when what is inside it is load-bearing right now:
   // a non-default method in use, or a selection the connector still needs.
   const forceAdvancedOpen = usingCustomOAuth || !hasMethodSelection;
   const advancedSettings = hasAdvancedSettings ? (
     <div className="space-y-6">
       {capabilitySelection}
-      {authenticationSelection}
+      {methodSelectionInline ? null : authenticationSelection}
       {advancedConfigFields.map((field) => (
         <MethodConfigField
           key={field.key}
@@ -4250,12 +4267,17 @@ function KeyStep({
           </div>
         ) : null}
 
+        {methodSelectionInline ? authenticationSelection : null}
+
         {method?.settingsSchema && onPluginSettingsChange ? (
           <JsonSchemaForm
             schema={method.settingsSchema as JsonSchemaNode}
             values={pluginSettings}
-            onChange={onPluginSettingsChange}
-            errors={pluginSettingsErrors}
+            onChange={(next) => {
+              setPluginSettingsTouched(true);
+              onPluginSettingsChange(next);
+            }}
+            errors={pluginSettingsTouched ? pluginSettingsErrors : {}}
             disabled={submitting}
           />
         ) : null}
@@ -4329,14 +4351,13 @@ function KeyStep({
               <label className="text-sm font-medium text-foreground">
                 {credentialFieldLabel(entry.name, field.label, fields.length)}
               </label>
-              <Input
-                type={field.type === "text" && field.secret === false ? "text" : "password"}
-                aria-label={credentialFieldLabel(entry.name, field.label, fields.length)}
-                autoComplete="off"
+              <CredentialFieldInput
+                label={credentialFieldLabel(entry.name, field.label, fields.length)}
+                visible={field.type === "text" && field.secret === false}
                 value={values[field.configPath] ?? ""}
-                onChange={(e) => onChange({ ...values, [field.configPath]: e.target.value })}
+                onChange={(next) => onChange({ ...values, [field.configPath]: next })}
                 placeholder={field.type === "text" && field.secret === false ? field.placeholder : "••••••••••••••••"}
-                className="mt-2 h-11 font-mono"
+                allowPick
               />
               {field.helperMd && <p className="mt-2 text-xs text-muted-foreground">
                 {field.helperMd}
