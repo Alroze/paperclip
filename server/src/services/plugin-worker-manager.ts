@@ -1492,18 +1492,6 @@ export function createPluginWorkerHandle(
       return companyId ? { companyId } : null;
     }
 
-    // Jobs are instance-scoped: register a real invocation (empty companyId =
-    // unrestricted, since readNonEmptyString("") is falsy in the company-scope
-    // checks) so nested worker->host calls echo a valid id instead of tripping
-    // contextForWorkerMessage's no-id fallback whenever a scoped invocation
-    // (onEvent/executeTool/performAction) happens to be active at the same
-    // moment. A job never acts for an agent, so its scope carries no
-    // agentOrigin. Company-scoped jobs still take their scope from the
-    // top-level params.companyId check above.
-    if (method === "runJob") {
-      return { companyId: "" };
-    }
-
     return null;
   }
 
