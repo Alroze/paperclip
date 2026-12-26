@@ -1,5 +1,6 @@
-import { and, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
 import { heartbeatRuns, issueThreadInteractions, issues, statusDecisions, type Db } from "@paperclipai/db";
+import { listIssueDependencyReadinessMap } from "./issues.js";
 import { queuedInteractionId } from "./queued-interaction-response.js";
 import { ordinaryQuestionCondition } from "./issue-question-context.js";
 import { NATIVE_AGENT_BLOCKER_HANDOFF_CODE } from "./native-runtime/native-agent-blocker.js";
@@ -9,7 +10,12 @@ const BOARD_BOUND_BLOCKER_REASON_CODES = [NATIVE_AGENT_BLOCKER_HANDOFF_CODE, NAT
 const AGENT_REPORTED_BLOCKER_REASON_CODES = ["current_track_blocker_waiting", "task_wide_blocker_bound", ...BOARD_BOUND_BLOCKER_REASON_CODES];
 const PERSON_RESOLVED_BLOCKER_OWNER_KINDS = ["user", "board", "external", "unspecified"];
 
-export type AgentBlockingQuestionState = { lastStatusDecisionId: string; statusVersion: number };
+/**
+ * The blocked state an answer's continuation may check out. A null
+ * lastStatusDecisionId means the agent blocked the task through an ordinary
+ * status update that left no status decision behind.
+ */
+export type AgentBlockingQuestionState = { lastStatusDecisionId: string | null; statusVersion: number };
 
 export async function questionsAwaitedByAgentBlock(db: Pick<Db, "select">, input: {
   companyId: string; issueId: string; agentId: string | null | undefined; reasonCode: string | null;
@@ -36,6 +42,62 @@ export async function agentBlockingQuestionState(db: Pick<Db, "select">, input: 
 }): Promise<AgentBlockingQuestionState | null> {
   const interactionId = queuedInteractionId(input.context);
   if (!interactionId) return null;
+  return (await nativeBlockingQuestionState(db, { ...input, interactionId }))
+    ?? await ownQuestionAnswerOnUnrecordedBlock(db, { ...input, interactionId });
+}
+
+/**
+ * An agent that raises a question and then blocks its task through an ordinary
+ * status update leaves no status decision behind. Its answer is still for that
+ * agent when the same agent asked, a person or another agent answered, the
+ * task is blocked on that agent without a recorded decision, the block
+ * happened between the question being raised and answered, and no unresolved
+ * dependency keeps the task blocked.
+ */
+async function ownQuestionAnswerOnUnrecordedBlock(db: Pick<Db, "select">, input: {
+  companyId: string; issueId: string; agentId: string; context: unknown; interactionId: string;
+}): Promise<AgentBlockingQuestionState | null> {
+  const interactionStatus = (input.context as Record<string, unknown>).interactionStatus;
+  const [row] = await db
+    .select({ statusVersion: issues.statusVersion })
+    .from(issueThreadInteractions)
+    .innerJoin(issues, and(
+      eq(issues.id, issueThreadInteractions.issueId),
+      eq(issues.companyId, issueThreadInteractions.companyId),
+    ))
+    .where(and(
+      eq(issueThreadInteractions.id, input.interactionId),
+      eq(issueThreadInteractions.companyId, input.companyId),
+      eq(issueThreadInteractions.issueId, input.issueId),
+      eq(issueThreadInteractions.createdByAgentId, input.agentId),
+      eq(issueThreadInteractions.status, String(interactionStatus)),
+      isNotNull(issueThreadInteractions.resolvedAt),
+      or(
+        isNotNull(issueThreadInteractions.resolvedByUserId),
+        and(isNotNull(issueThreadInteractions.resolvedByAgentId), ne(issueThreadInteractions.resolvedByAgentId, input.agentId)),
+      ),
+      eq(issues.status, "blocked"),
+      eq(issues.assigneeAgentId, input.agentId),
+      isNull(issues.lastStatusDecisionId),
+      or(
+        isNull(issues.blockedTransitionAt),
+        and(
+          sql`${issues.blockedTransitionAt} >= ${issueThreadInteractions.createdAt}`,
+          sql`${issues.blockedTransitionAt} <= ${issueThreadInteractions.resolvedAt}`,
+        ),
+      ),
+    ))
+    .limit(1);
+  if (!row) return null;
+  const readiness = await listIssueDependencyReadinessMap(db, input.companyId, [input.issueId]);
+  if (readiness.get(input.issueId)?.isDependencyReady === false) return null;
+  return { lastStatusDecisionId: null, statusVersion: Number(row.statusVersion) };
+}
+
+async function nativeBlockingQuestionState(db: Pick<Db, "select">, input: {
+  companyId: string; issueId: string; agentId: string; context: unknown; interactionId: string;
+}): Promise<AgentBlockingQuestionState | null> {
+  const interactionId = input.interactionId;
   const interactionStatus = (input.context as Record<string, unknown>).interactionStatus;
   const [row] = await db
     .select({ lastStatusDecisionId: statusDecisions.id, statusVersion: issues.statusVersion })

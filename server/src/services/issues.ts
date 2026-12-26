@@ -14900,7 +14900,7 @@ export function issueService(db: Db, options?: IssueServiceOptions) {
       expectedStatuses: string[],
       checkoutRunId: string | null,
       options: {
-        blockedState?: { lastStatusDecisionId: string; statusVersion: number };
+        blockedState?: { lastStatusDecisionId: string | null; statusVersion: number };
         actorUserId?: string | null;
         companyId?: string;
         includeLabels?: boolean;
@@ -15052,7 +15052,9 @@ export function issueService(db: Db, options?: IssueServiceOptions) {
               inArray(issues.status, expectedStatuses),
               options.blockedState ? or(
                 ne(issues.status, "blocked"),
-                and(eq(issues.lastStatusDecisionId, options.blockedState.lastStatusDecisionId),
+                and(options.blockedState.lastStatusDecisionId === null
+                  ? isNull(issues.lastStatusDecisionId)
+                  : eq(issues.lastStatusDecisionId, options.blockedState.lastStatusDecisionId),
                   eq(issues.statusVersion, options.blockedState.statusVersion)),
               ) : undefined,
               or(isNull(issues.assigneeAgentId), sameRunAssigneeCondition),
