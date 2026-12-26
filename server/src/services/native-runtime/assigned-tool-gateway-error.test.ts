@@ -3,7 +3,12 @@ import { agents, companies, createDb, heartbeatRuns, issues } from "@paperclipai
 import { startRecoveryPostgres } from "../../__tests__/helpers/recovery-postgres.js";
 import { createAssignedMcpTools } from "./assigned-mcp-tools.js";
 import { PaperclipRunnerToolAuthority } from "./paperclip-runner-tool-authority.js";
-import { ToolGatewayHttpError, type ToolGatewayDescriptor, type ToolGatewayService } from "../tool-gateway.js";
+import {
+  ToolGatewayHttpError,
+  type ToolGatewayDescriptor,
+  type ToolGatewayService,
+} from "../tool-gateway.js";
+import { formatAssignedToolGatewayError } from "./assigned-mcp-tools.js";
 
 describe("PaperclipRunnerToolAuthority assigned-tool gateway error boundary", () => {
   let temporary: Awaited<ReturnType<typeof startRecoveryPostgres>> | null = null;
@@ -177,6 +182,38 @@ describe("PaperclipRunnerToolAuthority assigned-tool gateway error boundary", ()
         reasonCode: "tool_error",
         message: "unknown_argument: Unknown argument bogus",
       });
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("passes plugin_tool_refused through formatAssignedToolGatewayError unchanged (no prefix), while formatting single-token tool_error", async () => {
+    const pluginRefused = new ToolGatewayHttpError(422, "Plugin refused to execute", "plugin_tool_refused");
+    const toolError = new ToolGatewayHttpError(422, "Tool error", "busy");
+    expect(formatAssignedToolGatewayError(pluginRefused)).toBe(pluginRefused);
+    expect(formatAssignedToolGatewayError(toolError)).toMatchObject({
+      status: 422,
+      reasonCode: "busy",
+      message: "gateway_busy: Tool error",
+    });
+  });
+
+  it("formats single-token 4xx reasonCode for ACPX and preserves the original error stack", async () => {
+    const singleToken = new ToolGatewayHttpError(403, "Forbidden by policy", "forbidden");
+    const originalStack = singleToken.stack;
+    const executeTool = vi.fn().mockRejectedValueOnce(singleToken);
+    const { authority, toolName, cleanup } = await buildAuthority(executeTool);
+    try {
+      const caught = await authority
+        .execute({ tool: toolName, callId: "call-single", arguments: {} })
+        .catch((err) => err);
+      expect(caught).toBeInstanceOf(ToolGatewayHttpError);
+      expect(caught).toMatchObject({
+        status: 403,
+        reasonCode: "forbidden",
+        message: "gateway_forbidden: Forbidden by policy",
+      });
+      expect((caught as Error).stack).toBe(originalStack);
     } finally {
       cleanup();
     }
