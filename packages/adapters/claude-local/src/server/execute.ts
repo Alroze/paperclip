@@ -1015,13 +1015,13 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
         });
       }
 
-      const consumeAccounting = createClaudeStreamParser();
+      const consumeAccounting = createClaudeStreamParser({ resumed: Boolean(resumeSessionId) });
       const accountingLog = createUsageCheckpointLog(onLog, ctx.onUsage, stdout => {
         const parsed = consumeAccounting(stdout);
         return { usage: parsed.usage ?? undefined, usageBasis: "per_run", costUsd: parsed.costUsd,
           provider: billingProvider, biller: billingBiller,
           billingType, model: Object.keys(parseObject(parsed.resultJson?.modelUsage)).length > 1 ? "mixed" : parsed.model || model,
-            usageByModel: claudeModelReceipts(parsed.resultJson?.modelUsage), complete: parsed.resultJson !== null };
+            usageByModel: parsed.perRunModelUsage ? claudeModelReceipts(parsed.resultJson?.modelUsage) : undefined, complete: parsed.resultJson !== null };
       });
       // Track tool_use on the live raw stdout stream before any 4 MiB tail
       // truncation or usage-checkpoint field projection can discard it.
@@ -1082,7 +1082,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
       await accountingLog.flush();
       if (liveStdoutRemainder) observeLiveToolUseLine(liveStdoutRemainder);
 
-      const parsedStream = parseClaudeStreamJson(proc.stdout);
+      const parsedStream = parseClaudeStreamJson(proc.stdout, { resumed: Boolean(resumeSessionId) });
       const parsed = parsedStream.resultJson ?? parseJson(proc.stdout);
       // Local/SSH runners cap returned proc.stdout to ~4 MiB; if live streaming
       // did not observe the full run and the returned buffer looks truncated,
@@ -1129,7 +1129,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
           provider: billingProvider,
           biller: billingBiller,
           model: Object.keys(parseObject(parsedStream.resultJson?.modelUsage)).length > 1 ? "mixed" : parsedStream.model || model,
-          usageByModel: claudeModelReceipts(parsedStream.resultJson?.modelUsage),
+          usageByModel: parsedStream.perRunModelUsage ? claudeModelReceipts(parsedStream.resultJson?.modelUsage) : undefined,
           billingType,
           costUsd: parsedStream.costUsd,
           errorMessage: `Timed out after ${timeoutSec}s`,
@@ -1199,7 +1199,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
           provider: billingProvider,
           biller: billingBiller,
           model: Object.keys(parseObject(parsedStream.resultJson?.modelUsage)).length > 1 ? "mixed" : parsedStream.model || model,
-          usageByModel: claudeModelReceipts(parsedStream.resultJson?.modelUsage),
+          usageByModel: parsedStream.perRunModelUsage ? claudeModelReceipts(parsedStream.resultJson?.modelUsage) : undefined,
           billingType,
           costUsd: parsedStream.costUsd,
           errorMessage: fallbackErrorMessage,
@@ -1226,7 +1226,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
         };
       }
 
-      const fallbackModelUsageTotals = parsedStream.usage ? null : claudeModelUsageTotals(parsed.modelUsage);
+      const fallbackModelUsageTotals = parsedStream.usage || !parsedStream.perRunModelUsage ? null : claudeModelUsageTotals(parsed.modelUsage);
       const usage =
         parsedStream.usage ??
         fallbackModelUsageTotals ??
@@ -1391,7 +1391,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
         retryNotBefore: transientRetryNotBefore ? transientRetryNotBefore.toISOString() : null,
         errorMeta,
         usage,
-        usageByModel: claudeModelReceipts(parsed.modelUsage),
+        usageByModel: parsedStream.perRunModelUsage ? claudeModelReceipts(parsed.modelUsage) : undefined,
         ...(usageBasis ? { usageBasis } : {}),
         sessionId: resolvedSessionId,
         sessionParams: resolvedSessionParams,
