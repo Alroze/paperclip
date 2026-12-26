@@ -5,6 +5,7 @@ import { effectiveReconciliationHoldPredicate } from "./pre-dispatch-execution-e
 import {
   classifyCandidateAction,
   isOwnNativeResume,
+  legacyHoldReleasedForNewOwnerPredicate,
   legacyShutdownBeforeDispatchExclusionSql,
   neverStartedDispatchCancellationExclusionSql,
   restoreHoldCandidateSql,
@@ -269,6 +270,8 @@ export function interruptedPreparationBeforeProviderWorkCondition() {
             and lease.metadata#>>'{remoteExecutionTermination,providerLeaseId}' = lease.provider_lease_id
             and lease.metadata#>>'{remoteExecutionTermination,state}' in ('stopped', 'destroyed'))), false)))`;
 }
+
+export { legacyHoldReleasedForNewOwnerPredicate };
 
 export function restoreHoldReleasedForCurrentOwnerPredicate() {
   const sourceRunId = sql`coalesce(${issueRecoveryActions.evidence}->>'runId', ${issueRecoveryActions.evidence}->>'sourceRunId')`;

@@ -1,5 +1,5 @@
 import { and, eq, not, or, sql, type SQL } from "drizzle-orm";
-import { heartbeatRuns, issueRecoveryActions, type Db } from "@paperclipai/db";
+import { heartbeatRuns, issueRecoveryActions, issues, type Db } from "@paperclipai/db";
 import { preparedStatements } from "./prepared-statements.js";
 import { canonicalExecutionUuid } from "./execution-identity.js";
 import { neverStartedDispatchCancellationPredicate } from "./pre-dispatch-review-wait.js";
@@ -53,6 +53,36 @@ export function neverStartedDispatchCancellationExclusionSql() {
       and coalesce(${issueRecoveryActions.evidence}->>'workspaceRestoreFailure', '') <> 'restore_unsafe_archive'
       and coalesce(${issueRecoveryActions.evidence}->'workspaceRestoreRecovery'->>'schema', '') <> ${legacyWorkspaceRecoverySchemaSql}
   ))`;
+}
+
+/**
+ * A finished failed run's legacy reconciliation hold stays with that run's own
+ * agent. Once the task has a different owner (another agent or a person), the
+ * hold no longer blocks it, unless the stopped run's agent is the pending
+ * review participant. Holds carrying workspace restore evidence keep their own
+ * release rule (`restoreHoldReleasedForCurrentOwnerPredicate`).
+ *
+ * Strictly true or false, because callers negate it.
+ */
+export function legacyHoldReleasedForNewOwnerPredicate() {
+  const sourceRunUuid = canonicalExecutionUuid(sql`coalesce(${issueRecoveryActions.evidence}->>'runId', ${issueRecoveryActions.evidence}->>'sourceRunId')`);
+  return sql`coalesce((${and(
+    sql`${issueRecoveryActions.cause} = 'legacy_execution_requires_reconciliation'`,
+    sql`${issueRecoveryActions.evidence}->'workspaceRestoreRecovery' is null`,
+    sql`coalesce(${issueRecoveryActions.evidence}->>'workspaceRestoreFailure', '') = ''`,
+    sql`exists (select 1 from ${heartbeatRuns} stopped
+      join ${issues} task on task.company_id = stopped.company_id and task.id = ${issueRecoveryActions.sourceIssueId}
+      where stopped.company_id = ${issueRecoveryActions.companyId}
+        and stopped.id = ${sourceRunUuid}
+        and stopped.status in ('failed', 'timed_out', 'interrupted', 'cancelled')
+        and stopped.finished_at is not null
+        and (task.assignee_agent_id is not null or task.assignee_user_id is not null)
+        and task.assignee_agent_id is distinct from stopped.agent_id
+        and not coalesce(task.status = 'in_review'
+          and task.execution_state->>'status' = 'pending'
+          and task.execution_state->'currentParticipant'->>'type' = 'agent'
+          and task.execution_state->'currentParticipant'->>'agentId' = stopped.agent_id::text, false))`,
+  )}), false)`;
 }
 
 export function unreconciledNativeExportRowCandidateSql() {
@@ -145,7 +175,7 @@ function prepareVerifyCandidateStatement(
       : sql`${issueRecoveryActions.id} = any(${sql.placeholder("actionIds")}::uuid[])`,
   ];
   if (legacy === "1") {
-    predicates.push(not(conversationRecoveryActionPredicate()!));
+    predicates.push(not(conversationRecoveryActionPredicate()!), not(legacyHoldReleasedForNewOwnerPredicate()));
   }
   if (nonRestore === "1") {
     predicates.push(
