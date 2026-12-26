@@ -303,16 +303,28 @@ export function pluginJobStore(db: PluginJobDatabase) {
     async applyOverride(
       jobId: string,
       patch: { scheduleOverride?: string | null; paused?: boolean },
-      declaredSchedule: string,
       now: Date = new Date(),
     ): Promise<typeof pluginJobs.$inferSelect | null> {
       return writePluginJobChange(db, async db => {
+        const [owner] = await db
+          .select({ pluginId: pluginJobs.pluginId })
+          .from(pluginJobs)
+          .where(eq(pluginJobs.id, jobId));
+        if (!owner) return null;
+        const [plugin] = await db
+          .select({ manifestJson: plugins.manifestJson })
+          .from(plugins)
+          .where(eq(plugins.id, owner.pluginId))
+          .for("share");
         const [row] = await db
           .select()
           .from(pluginJobs)
           .where(eq(pluginJobs.id, jobId))
           .for("update");
-        if (!row) return null;
+        if (!plugin || !row || row.pluginId !== owner.pluginId) return null;
+        const declaration = (plugin.manifestJson?.jobs ?? []).find((entry) => entry.jobKey === row.jobKey);
+        if (!declaration) return null;
+        const declaredSchedule = declaration.schedule ?? "";
         const scheduleOverride = patch.scheduleOverride !== undefined ? patch.scheduleOverride : row.scheduleOverride;
         const pausedByOperator = patch.paused ?? row.pausedByOperator;
         const schedule = scheduleOverride ?? declaredSchedule;

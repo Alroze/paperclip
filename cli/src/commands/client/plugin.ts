@@ -14,6 +14,7 @@ import {
   resolveCommandContext,
   type BaseClientOptions,
 } from "./common.js";
+import { registerPluginJobCommands } from "./plugin-jobs.js";
 
 // ---------------------------------------------------------------------------
 // Types mirroring server-side shapes
@@ -686,12 +687,7 @@ export function registerPluginCommands(program: Command): void {
   addPluginConfigPost(plugin, "config:set", "Set company-scoped plugin config", "config");
   addPluginConfigPost(plugin, "config:test", "Test company-scoped plugin config", "config/test");
   addPluginSubGet(plugin, "jobs", "List plugin jobs", "jobs");
-  addPluginJobGet(plugin, "job:runs", "List plugin job runs", "runs");
-  addPluginJobPost(plugin, "job:trigger", "Trigger a plugin job", "trigger");
-  addPluginJobSchedule(plugin);
-  addPluginJobPatch(plugin, "job:pause", "Pause a plugin job until resumed", () => ({ paused: true }));
-  addPluginJobPatch(plugin, "job:resume", "Resume an operator-paused plugin job", () => ({ paused: false }));
-  addPluginJobPatch(plugin, "job:reset", "Reset a plugin job to its manifest schedule and resume it", () => ({ reset: true }));
+  registerPluginJobCommands(plugin);
   addPluginKeyPost(plugin, "webhook", "Deliver a plugin webhook", "webhooks");
   addPluginSubGet(plugin, "dashboard", "Get plugin dashboard data", "dashboard");
   addPluginSubPost(plugin, "bridge:data", "Send plugin bridge data", "bridge/data");
@@ -812,50 +808,6 @@ function addPluginConfigPost(parent: Command, name: string, description: string,
       }),
     { includeCompany: false },
   );
-}
-
-function addPluginJobGet(parent: Command, name: string, description: string, suffix: string): void {
-  addCommonClientOptions(parent.command(name).description(description).argument("<pluginId>", "Plugin ID or key").argument("<jobId>", "Job ID").action(async (pluginId: string, jobId: string, opts: BaseClientOptions) => {
-    try {
-      const ctx = resolveCommandContext(opts);
-      printOutput(await ctx.api.get(`/api/plugins/${encodeURIComponent(pluginId)}/jobs/${encodeURIComponent(jobId)}/${suffix}`), { json: ctx.json });
-    } catch (err) {
-      handleCommandError(err);
-    }
-  }));
-}
-
-function addPluginJobPatch(parent: Command, name: string, description: string, body: () => Record<string, unknown>): void {
-  addCommonClientOptions(parent.command(name).description(description).argument("<pluginId>", "Plugin ID or key").argument("<jobId>", "Job ID").action(async (pluginId: string, jobId: string, opts: BaseClientOptions) => {
-    try {
-      const ctx = resolveCommandContext(opts);
-      printOutput(await ctx.api.patch(`/api/plugins/${encodeURIComponent(pluginId)}/jobs/${encodeURIComponent(jobId)}`, body()), { json: ctx.json });
-    } catch (err) {
-      handleCommandError(err);
-    }
-  }));
-}
-
-function addPluginJobSchedule(parent: Command): void {
-  addCommonClientOptions(parent.command("job:schedule").description("Override a plugin job's cron schedule").argument("<pluginId>", "Plugin ID or key").argument("<jobId>", "Job ID").argument("<cron>", "Cron expression, for example \"*/15 * * * *\"").action(async (pluginId: string, jobId: string, cron: string, opts: BaseClientOptions) => {
-    try {
-      const ctx = resolveCommandContext(opts);
-      printOutput(await ctx.api.patch(`/api/plugins/${encodeURIComponent(pluginId)}/jobs/${encodeURIComponent(jobId)}`, { schedule: cron }), { json: ctx.json });
-    } catch (err) {
-      handleCommandError(err);
-    }
-  }));
-}
-
-function addPluginJobPost(parent: Command, name: string, description: string, suffix: string): void {
-  addCommonClientOptions(parent.command(name).description(description).argument("<pluginId>", "Plugin ID or key").argument("<jobId>", "Job ID").option("--payload-json <json>", "JSON payload", "{}").action(async (pluginId: string, jobId: string, opts: PluginJsonOptions) => {
-    try {
-      const ctx = resolveCommandContext(opts);
-      printOutput(await ctx.api.post(`/api/plugins/${encodeURIComponent(pluginId)}/jobs/${encodeURIComponent(jobId)}/${suffix}`, parseJson(opts.payloadJson ?? "{}")), { json: ctx.json });
-    } catch (err) {
-      handleCommandError(err);
-    }
-  }));
 }
 
 function addPluginKeyPost(parent: Command, name: string, description: string, suffix: string): void {

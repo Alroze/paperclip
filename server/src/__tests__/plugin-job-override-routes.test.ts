@@ -78,7 +78,7 @@ describe("PATCH /plugins/:pluginId/jobs/:jobId", () => {
     const { app, jobStore } = await createApp(admin);
     const res = await request(app).patch(`/api/plugins/${pluginId}/jobs/${jobId}`).send({ schedule: "*/15 * * * *" });
     expect(res.status).toBe(200);
-    expect(jobStore.applyOverride).toHaveBeenCalledWith(jobId, { scheduleOverride: "*/15 * * * *" }, "0 * * * *");
+    expect(jobStore.applyOverride).toHaveBeenCalledWith(jobId, { scheduleOverride: "*/15 * * * *" });
     expect(res.body).toMatchObject({ schedule: "*/15 * * * *", defaultSchedule: "0 * * * *" });
     expect(logActivity).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
       action: "plugin.job_override_updated",

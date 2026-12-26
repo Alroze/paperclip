@@ -120,6 +120,15 @@ const pluginJobOverrideSchema = z.object({
   { message: "Provide schedule and/or paused, or reset: true on its own" },
 );
 
+const pluginJobOverrideSchema = z.object({
+  schedule: z.string().max(200).optional(),
+  paused: z.boolean().optional(),
+  reset: z.literal(true).optional(),
+}).strict().refine(
+  (value) => value.reset ? value.schedule === undefined && value.paused === undefined : value.schedule !== undefined || value.paused !== undefined,
+  { message: "Provide schedule and/or paused, or reset: true on its own" },
+);
+
 /**
  * Floor: when the hosting operator hides the Plugins settings surface
  * (`instance.plugins` in PAPERCLIP_HIDDEN_SETTINGS), plugin lifecycle and
@@ -2835,6 +2844,7 @@ export function pluginRoutes(
 
   router.patch("/plugins/:pluginId/jobs/:jobId", async (req, res) => {
     assertInstanceAdmin(req);
+    assertPluginManagementVisible();
     if (!jobDeps) {
       res.status(501).json({ error: "Job scheduling is not enabled" });
       return;
@@ -2877,7 +2887,7 @@ export function pluginRoutes(
           ...(body.schedule !== undefined ? { scheduleOverride: body.schedule.trim() } : {}),
           ...(body.paused !== undefined ? { paused: body.paused } : {}),
         };
-    const updated = await jobDeps.jobStore.applyOverride(job.id, patch, declaration.schedule ?? "");
+    const updated = await jobDeps.jobStore.applyOverride(job.id, patch);
     if (!updated) {
       res.status(404).json({ error: "Job not found" });
       return;
