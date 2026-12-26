@@ -486,6 +486,68 @@ describe("plugin-worker-manager stderr failure context", () => {
     } finally { await handle.stop().catch(() => undefined); }
   });
 
+  it("registers an unrestricted invocation scope for runJob so nested worker host calls succeed", async () => {
+    // Regression test for upstream #9310 / PR #9368: runJob dispatches derived
+    // no invocation scope, so a job's own nested host calls had no invocation
+    // id to echo and were refused with "Missing or unknown invocation scope"
+    // whenever another scoped invocation was active at the same moment. Jobs
+    // are instance-scoped, so the host registers a real but unrestricted
+    // ({ companyId: "" }) invocation, with no agent origin.
+    let releaseAgentCall!: () => void;
+    const agentCallHeld = new Promise<void>((resolve) => { releaseAgentCall = resolve; });
+    let agentCallStarted!: () => void;
+    const agentCallSeen = new Promise<void>((resolve) => { agentCallStarted = resolve; });
+    const companiesGet = vi.fn(async (
+      params: { companyId: string },
+      context?: { invocationScope?: { companyId?: string | null; agentOrigin?: unknown } | null },
+    ) => {
+      if (context?.invocationScope?.agentOrigin) {
+        agentCallStarted();
+        await agentCallHeld;
+      }
+      return {
+        id: params.companyId,
+        scopedCompanyId: context?.invocationScope?.companyId ?? null,
+        origin: currentPluginInteractionOrigin() ?? null,
+      };
+    });
+    const handle = createPluginWorkerHandle("test.plugin", {
+      entrypointPath: INVOCATION_SCOPE_WORKER_ENTRYPOINT, manifest: TEST_MANIFEST, config: {},
+      instanceInfo: { instanceId: "instance-1", hostVersion: "1.0.0" }, apiVersion: 1,
+      hostHandlers: { "companies.get": companiesGet as never },
+    });
+    const runJob = () => handle.call("runJob", {
+      job: { jobKey: "test.job", runId: "run-1", trigger: "schedule", scheduledAt: new Date().toISOString() },
+      params: { mode: "echo", requestedCompanyId: "company-a" },
+    } as never);
+
+    try {
+      await handle.start();
+
+      await expect(runJob()).resolves.toEqual({ id: "company-a", scopedCompanyId: "", origin: null });
+      expect(companiesGet).toHaveBeenCalledWith(
+        { companyId: "company-a" },
+        expect.objectContaining({ invocationScope: { companyId: "" } }),
+      );
+
+      // An agent-origin invocation in flight used to make the job's id-less
+      // nested call indistinguishable from an escaped call.
+      const agentTool = handle.call("executeTool", {
+        toolName: "probe", parameters: { mode: "echo", requestedCompanyId: "company-a" },
+        runContext: { companyId: "company-a", agentId: "agent-a", runId: "run-a" },
+      } as HostToWorkerMethods["executeTool"][0]);
+      await agentCallSeen;
+      await expect(runJob()).resolves.toEqual({ id: "company-a", scopedCompanyId: "", origin: null });
+      releaseAgentCall();
+      await expect(agentTool).resolves.toMatchObject({
+        scopedCompanyId: "company-a", origin: { companyId: "company-a", agentId: "agent-a", runId: "run-a" },
+      });
+    } finally {
+      releaseAgentCall();
+      await handle.stop().catch(() => undefined);
+    }
+  });
+
   it("passes echoed invocation scope to worker-to-host handlers", async () => {
     const companiesGet = vi.fn(async () => ({ id: "company-1" }) as Company);
     const handle = createPluginWorkerHandle("test.plugin", {
