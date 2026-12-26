@@ -65,16 +65,6 @@ function readGitCommit() {
 
 const ARCHIVAL_VERSION_RE = /^v?\d+\.\d+\.\d+(?:-\d+-g[0-9a-f]{7,40})?$/i;
 
-/**
- * Resolve the release version for a build that has no `.git`. The supplied
- * `PAPERCLIP_BUILD_VERSION` wins; otherwise use the `describe` value that
- * `git archive` expands into `.git_archival.txt`. An unexpanded placeholder or
- * any value that is not a release describe string yields null.
- *
- * @param {unknown} suppliedVersion The `PAPERCLIP_BUILD_VERSION` value.
- * @param {unknown} archivalText The contents of `.git_archival.txt`, if any.
- * @returns {string | null}
- */
 export function resolveBuildVersion(suppliedVersion, archivalText) {
   const supplied = typeof suppliedVersion === "string" ? suppliedVersion.trim() : "";
   if (supplied && !/\s/.test(supplied)) return supplied;

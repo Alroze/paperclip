@@ -27,6 +27,37 @@ it("packages a full source commit without a Docker build argument", () => {
   }
 });
 
+it("stamps the release version from an extracted git archive", () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "paperclip-build-stamp-archive-")));
+  try {
+    const source = join(root, "source");
+    const extracted = join(root, "extracted");
+    mkdirSync(join(source, "server", "scripts"), { recursive: true });
+    mkdirSync(extracted);
+    copyFileSync(new URL("../../scripts/write-build-stamp.mjs", import.meta.url), join(source, "server", "scripts", "write-build-stamp.mjs"));
+    copyFileSync(new URL("../../../.gitattributes", import.meta.url), join(source, ".gitattributes"));
+    copyFileSync(new URL("../../../.git_archival.txt", import.meta.url), join(source, ".git_archival.txt"));
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: source, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+    const commit = (message: string) => git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "--no-gpg-sign", "-m", message);
+    git("init", "--quiet");
+    git("add", ".");
+    commit("release");
+    git("tag", "v2026.1214.0");
+    commit("after release");
+    const archive = join(root, "source.tar");
+    git("archive", "--format=tar", "-o", archive, "HEAD");
+    execFileSync("tar", ["-xf", archive, "-C", extracted]);
+    const env: NodeJS.ProcessEnv = { ...process.env, GIT_CEILING_DIRECTORIES: root };
+    delete env.PAPERCLIP_BUILD_COMMIT;
+    delete env.PAPERCLIP_BUILD_VERSION;
+    execFileSync(process.execPath, [join(extracted, "server", "scripts", "write-build-stamp.mjs")], { cwd: extracted, env, stdio: "pipe" });
+    const stamp = JSON.parse(readFileSync(join(extracted, "server", "dist", "build-info.json"), "utf8"));
+    expect(stamp.version).toBe(`v2026.1214.0-1-g${git("rev-parse", "--short", "HEAD")}`);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 describe("resolveBuildCommit", () => {
   it("prefers the git commit over the supplied environment commit", () => {
     expect(resolveBuildCommit("aaaaaaa", "bbbbbbb")).toBe("aaaaaaa");

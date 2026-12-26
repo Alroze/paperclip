@@ -44,8 +44,7 @@ export function readBuildVersion(
       readTextFile(opts.buildVersionPath ?? DEFAULT_BUILD_VERSION_PATH),
     );
     if (markerVersion) return markerVersion;
-  } catch {
-  }
+  } catch {}
   try {
     const stamp = JSON.parse(readTextFile(opts.buildInfoPath ?? DEFAULT_BUILD_INFO_PATH));
     return typeof stamp?.version === "string" ? parseBuildVersion(stamp.version) : null;
