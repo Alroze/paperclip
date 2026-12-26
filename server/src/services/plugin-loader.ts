@@ -377,6 +377,13 @@ export interface PluginInstallOptions {
   localPath?: string;
 
   /**
+   * Upgrade only: capabilities an instance admin explicitly approves. When the
+   * new manifest adds capabilities, the upgrade proceeds only if every added
+   * capability is listed here; otherwise it is refused as before.
+   */
+  approvedCapabilities?: string[];
+
+  /**
    * Version specifier passed to npm install (e.g. "^1.2.0", "latest").
    * Ignored when localPath is set.
    */
@@ -1922,6 +1929,7 @@ export function pluginLoader(
         // the caller to re-supply the path every time.
         localPath = resolvePackageRoot ? resolvePackageRoot(plugin) : plugin.packagePath ?? undefined,
         version,
+        approvedCapabilities = [],
       } = upgradeOptions;
 
       log.info(
@@ -1951,15 +1959,21 @@ export function pluginLoader(
       const newCaps = newManifest.capabilities ?? [];
       const escalated = newCaps.filter((c) => !oldCaps.has(c));
 
-      if (escalated.length > 0) {
+      const unapproved = escalated.filter((c) => !approvedCapabilities.includes(c));
+      if (escalated.length > 0 && unapproved.length === 0) {
+        log.info(
+          { pluginId, escalated, oldVersion: oldManifest.version, newVersion: newManifest.version },
+          "plugin-loader: upgrade adds capabilities approved by an instance admin",
+        );
+      } else if (escalated.length > 0) {
         log.warn(
           { pluginId, escalated, oldVersion: oldManifest.version, newVersion: newManifest.version },
           "plugin-loader: upgrade introduces new capabilities — requires admin approval",
         );
         throw new Error(
-          `Upgrade for "${pluginId}" introduces new capabilities that require approval: ${escalated.join(", ")}. ` +
+          `Upgrade for "${pluginId}" introduces new capabilities that require approval: ${unapproved.join(", ")}. ` +
             `The previous version declared [${[...oldCaps].join(", ")}]. ` +
-            `Please review and approve the capability escalation before upgrading.`,
+            `Please review them and upgrade again with approvedCapabilities listing them.`,
         );
       }
 

@@ -2368,10 +2368,11 @@ export function pluginRoutes(
    *
    * Request body (optional):
    * - version: Target version (defaults to latest)
+   * - approvedCapabilities: capabilities the instance admin approves. An
+   *   upgrade that adds capabilities proceeds only when every added one is
+   *   listed; otherwise it is refused and the current version keeps running.
    *
-   * If the upgrade adds new capabilities, the plugin transitions to
-   * 'upgrade_pending' state for board approval. Otherwise, it goes
-   * directly to 'ready'.
+   * Otherwise it goes directly to 'ready'.
    *
    * Response: PluginRecord
    * Errors: 404 if plugin not found, 400 for lifecycle errors
@@ -2380,8 +2381,11 @@ export function pluginRoutes(
     assertInstanceAdmin(req);
     assertPluginManagementVisible();
     const { pluginId } = req.params;
-    const body = req.body as { version?: string } | undefined;
+    const body = req.body as { version?: string; approvedCapabilities?: unknown } | undefined;
     const version = body?.version;
+    const approvedCapabilities = Array.isArray(body?.approvedCapabilities)
+      ? body.approvedCapabilities.filter((c): c is string => typeof c === "string" && c.trim().length > 0).map((c) => c.trim())
+      : [];
 
     const plugin = await resolvePlugin(registry, pluginId);
     if (!plugin) {
@@ -2395,13 +2399,14 @@ export function pluginRoutes(
       // 2. Compare capabilities
       // 3. If new capabilities, mark as upgrade_pending
       // 4. Otherwise, transition to ready
-      const result = await lifecycle.upgrade(plugin.id, version);
+      const result = await lifecycle.upgrade(plugin.id, version, approvedCapabilities);
       await logPluginMutationActivity(req, "plugin.upgraded", plugin.id, {
         pluginId: plugin.id,
         pluginKey: plugin.pluginKey,
         previousVersion: plugin.version,
         version: result?.version ?? plugin.version,
         targetVersion: version ?? null,
+        approvedCapabilities,
       });
       clearDeclaredAgentSlotActivationsCache();
       publishGlobalLiveEvent({ type: "plugin.ui.updated", payload: { pluginId: plugin.id, action: "upgraded" } });

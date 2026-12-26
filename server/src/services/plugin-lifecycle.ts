@@ -186,7 +186,7 @@ export interface PluginLifecycleManager {
    * If the upgrade adds new capabilities, transitions to `upgrade_pending`.
    * Otherwise, transitions to `ready` directly.
    */
-  upgrade(pluginId: string, version?: string): Promise<PluginRecord>;
+  upgrade(pluginId: string, version?: string, approvedCapabilities?: string[]): Promise<PluginRecord>;
 
   /**
    * Start the worker process for a plugin that is already in `ready` state.
@@ -684,7 +684,7 @@ export function pluginLifecycleManager(
      * @returns The updated `PluginRecord`.
      * @throws {BadRequest} If the plugin is not in a ready or upgrade_pending state.
      */
-    async upgrade(pluginId: string, version?: string): Promise<PluginRecord> {
+    async upgrade(pluginId: string, version?: string, approvedCapabilities: string[] = []): Promise<PluginRecord> {
       const plugin = await requirePlugin(pluginId);
 
       // Can only upgrade plugins that are ready or already in upgrade_pending
@@ -703,8 +703,23 @@ export function pluginLifecycleManager(
       await deactivatePluginRuntime(pluginId, plugin.pluginKey);
 
       // 1. Download and validate new package via loader
-      const { oldManifest, newManifest, discovered } =
-        await pluginLoaderInstance.upgradePlugin(pluginId, { version });
+      let upgraded: Awaited<ReturnType<PluginLoader["upgradePlugin"]>>;
+      try {
+        upgraded = await pluginLoaderInstance.upgradePlugin(pluginId, { version, approvedCapabilities });
+      } catch (err) {
+        // A refused or failed upgrade leaves the record unchanged: bring the
+        // previous version's runtime back instead of leaving a "ready" plugin
+        // with no worker, jobs or tools.
+        if (plugin.status === "ready") {
+          try {
+            await activateReadyPlugin(pluginId);
+          } catch (reactivateErr) {
+            log.error({ pluginId, err: reactivateErr }, "plugin lifecycle: could not reactivate after a failed upgrade");
+          }
+        }
+        throw err;
+      }
+      const { oldManifest, newManifest, discovered } = upgraded;
 
       log.info(
         {
@@ -722,7 +737,8 @@ export function pluginLifecycleManager(
       );
 
       // 3. Transition state
-      if (addedCaps.length > 0) {
+      const unapprovedCaps = addedCaps.filter((cap) => !approvedCapabilities.includes(cap));
+      if (unapprovedCaps.length > 0) {
         // New capabilities require operator approval — worker stays stopped
         log.info(
           { pluginId, pluginKey: plugin.pluginKey, addedCaps },
