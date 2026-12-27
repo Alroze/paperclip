@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { serverEnvironmentForRuns } from "@paperclipai/adapter-utils/host-process-policy";
+import { resolveBundledAcpBridgeBin } from "@paperclipai/adapter-utils/acp-bridge-command";
 import type {
   AdapterBillingType,
   AdapterEnvironmentCheck,
@@ -481,7 +482,9 @@ async function commandIsResolvable(
 async function resolveCodexAcpCommand(config: Record<string, unknown>): Promise<string> {
   const configured = firstNonEmptyString(config.agentCommand, config.acpAgentCommand);
   if (configured) return configured;
+  // The server's bundled copy is the pinned, patched bridge; a hoisted copy is not.
   return (
+    (await resolveBundledAcpBridgeBin({ startDir: packageRootDir, packageName: "@agentclientprotocol/codex-acp", binName: "codex-acp" })) ??
     (await findAncestorBin(packageRootDir, "codex-acp")) ??
     (await findCommandOnPath("codex-acp")) ??
     path.join(packageRootDir, "node_modules", ".bin", "codex-acp")
