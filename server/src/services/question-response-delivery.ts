@@ -21,6 +21,7 @@ import { isUniqueViolation } from "../db-errors.js";
 import { getTelemetryClient } from "../telemetry.js";
 import { logger } from "../middleware/logger.js";
 import { logActivity } from "./activity-log.js";
+import { listIssueDependencyReadinessMap } from "./issues.js";
 import type { heartbeatService } from "./heartbeat.js";
 import { nativeSha256 } from "./native-runtime/canonical.js";
 import { DELIVERY_QUEUES } from "./delivery-work-notifications.js";
@@ -43,6 +44,7 @@ export function registerQuestionResponseDeliveryWork(
   });
 }
 const DELIVERY_CORRELATION_PREFIX = "question-response:";
+const DEPENDENCY_BLOCKED_SKIP_REASON = "issue_dependencies_blocked";
 const QUESTION_RESPONSE_WAKE_IDEMPOTENCY_CONSTRAINT =
   "agent_wakeup_requests_question_response_delivery_idempotency_uq";
 
@@ -760,6 +762,38 @@ export function questionResponseDeliveryService(
     return { request, run };
   }
 
+  /**
+   * Whether the wake just skipped was refused only because the issue still has
+   * unresolved blockers. Requires both the skipped receipt the admission wrote
+   * for this delivery and the current dependency state, so another skip reason
+   * (pause hold, budget, scheduling) keeps its normal retry.
+   */
+  async function isParkedBehindDependencyGate(input: {
+    companyId: string;
+    issueId: string;
+    agentId: string;
+    idempotencyKey: string;
+  }) {
+    const receipt = await db
+      .select({ reason: agentWakeupRequests.reason })
+      .from(agentWakeupRequests)
+      .where(
+        and(
+          eq(agentWakeupRequests.companyId, input.companyId),
+          eq(agentWakeupRequests.agentId, input.agentId),
+          eq(agentWakeupRequests.idempotencyKey, input.idempotencyKey),
+          eq(agentWakeupRequests.status, "skipped"),
+        ),
+      )
+      .orderBy(desc(agentWakeupRequests.createdAt))
+      .limit(1)
+      .then((rows) => rows[0] ?? null);
+    if (receipt?.reason !== DEPENDENCY_BLOCKED_SKIP_REASON) return false;
+    const readiness = await listIssueDependencyReadinessMap(db, input.companyId, [input.issueId])
+      .then((rows) => rows.get(input.issueId) ?? null);
+    return Boolean(readiness && !readiness.isDependencyReady);
+  }
+
   async function deliver(
     interactionId: string,
   ): Promise<QuestionResponseDeliveryOutcome | null> {
@@ -1236,6 +1270,28 @@ export function questionResponseDeliveryService(
               idempotencyKey: wakeIdempotencyKey,
             }));
       if (!wakeRun && !durableWake) {
+        if (await isParkedBehindDependencyGate({
+          companyId: interaction.companyId,
+          issueId: issue.id,
+          agentId: assigneeAgentId,
+          idempotencyKey: wakeIdempotencyKey,
+        })) {
+          // Unresolved blockers are a level-triggered gate with their own
+          // guaranteed resume path: the blockers-resolved wake (route,
+          // finalize and periodic backstop) restarts the assignee, which then
+          // reads the stored answer from the thread. Retrying here only
+          // re-records the same skipped receipt every sweep, so settle the
+          // delivery on that receipt instead of looping until the gate lifts.
+          return recordTerminal({
+            delivery: claimed,
+            interaction,
+            status: "fallback_queued",
+            mode: "wake_fallback",
+            targetRunId: null,
+            adapter,
+            errorCode: DEPENDENCY_BLOCKED_SKIP_REASON,
+          });
+        }
         const errorCode = "question_response_wake_skipped";
         // Scheduling suppression is an availability state, not a delivery
         // failure. Keep the durable receipt retryable until the suppression is
