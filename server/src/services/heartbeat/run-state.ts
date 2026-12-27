@@ -2582,6 +2582,11 @@ export function createHeartbeatRunState(db: Db) {
       return run ?? null;
     },
 
+    // The outgoing assignee's never-started run for the task that reassignment
+    // releases. Not only its assignment run: a monitor check, comment or retry
+    // wake queued behind a busy lane is owner work too, and left queued it is
+    // adopted as the new owner's lock. A mention addresses the agent itself, so
+    // it is kept.
     getQueuedAssignmentRunForIssue: async (input: { companyId: string; agentId: string; issueId: string }) => {
       const [run] = await db.select().from(heartbeatRuns).where(and(
         eq(heartbeatRuns.companyId, input.companyId),
@@ -2589,7 +2594,7 @@ export function createHeartbeatRunState(db: Db) {
         sql`${heartbeatRuns.status} = 'queued'`,
         isNull(heartbeatRuns.startedAt),
         sql`${heartbeatRuns.contextSnapshot}->>'issueId' = ${input.issueId}`,
-        sql`${heartbeatRuns.contextSnapshot}->>'wakeReason' = 'issue_assigned'`,
+        sql`coalesce(${heartbeatRuns.contextSnapshot}->>'wakeReason', '') <> 'issue_comment_mentioned'`,
       )).orderBy(asc(heartbeatRuns.createdAt)).limit(1);
       return run ?? null;
     },
