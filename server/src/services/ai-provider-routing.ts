@@ -48,6 +48,11 @@ export function managedProviderRouting(
     env.PAPERCLIP_AI_PROVIDER_KEY = credential;
     codexConfig = `model_provider = "paperclip"\n[model_providers.paperclip]\nname = "Paperclip connection"\nbase_url = ${JSON.stringify(baseUrl)}\nwire_api = "responses"\nrequires_openai_auth = false\n${route.auth === "none" ? "" : 'env_key = "PAPERCLIP_AI_PROVIDER_KEY"\n'}`;
     if (openrouter) codexConfig += openRouterCodexHeaders();
+    // Codex after 0.156 treats <base_url>/models of a custom https provider as the complete model catalog
+    // ("api_key_model_discovery"). Gateways that answer Codex clients with an empty `models` list (OmniRoute does)
+    // then leave Codex with no models, and codex-acp refuses new sessions ("Codex did not return any models").
+    // Keep Codex's built-in model presets, as before; the connection's model is still the one requested.
+    codexConfig += "[features]\napi_key_model_discovery = false\n";
   } else if (harness === "claude_local") {
     env.ANTHROPIC_BASE_URL = baseUrl;
     if (openrouter) env.ANTHROPIC_CUSTOM_HEADERS = openRouterClaudeHeaders();

@@ -540,6 +540,8 @@ async function writeIsolatedCodexConfig(input: CodexAuthInput, providerConfig: s
       // snapshot would turn ephemeral credentials into durable session state.
       "[features]",
       "shell_snapshot = false",
+      // Keep built-in model presets: a gateway catalog can be empty for Codex clients (see ai-provider-routing.ts).
+      "api_key_model_discovery = false",
       "",
     ].join("\n"), { mode: 0o600, flag: "wx" });
     await rename(temporaryConfig, configPath);
