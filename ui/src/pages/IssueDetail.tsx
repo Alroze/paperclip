@@ -4520,9 +4520,12 @@ export function TaskDetailSurface({ conversation, tasksTab, embeddedPanel }: {
     companyId: resolvedCompanyId,
     enabled: !!resolvedCompanyId,
   });
+  const hasManualTaskPlugin = issuePluginDetailSlots.some(slot =>
+    slot.taskSidePanel && slot.entityTypes?.length === 1 && slot.entityTypes[0] === "issue"
+  );
   const issuePluginTabItems = useMemo(
     () =>
-      issuePluginDetailSlots.map((slot) => ({
+      issuePluginDetailSlots.filter(slot => !slot.taskSidePanel || slot.entityTypes?.includes("agent")).map((slot) => ({
         value: `plugin:${slot.pluginKey}:${slot.id}`,
         label: slot.displayName,
         slot,
@@ -7398,7 +7401,7 @@ export function TaskDetailSurface({ conversation, tasksTab, embeddedPanel }: {
       );
       return () => closePanel();
     }
-    if (!taskInterfaceSettingsLoaded || !panelIssue || suppressPanelUntilPlan || (conversation && !conversation.issue) || (taskChatShellEnabled && isMobile)) {
+    if (!taskInterfaceSettingsLoaded || !panelIssue || suppressPanelUntilPlan || (conversation && !conversation.issue) || ((taskChatShellEnabled || hasManualTaskPlugin) && isMobile)) {
       closePanel();
       return;
     }
@@ -7446,7 +7449,7 @@ export function TaskDetailSurface({ conversation, tasksTab, embeddedPanel }: {
       onTaskOpened: handlePanelTaskOpened,
       taskPeekEnabled: streamlinedTaskDetailEnabled,
     };
-    if (taskChatShellEnabled) {
+    if (taskChatShellEnabled || hasManualTaskPlugin) {
       openPanel(
         <IssueGalleryContext.Provider value={openIssueGallery}>
           <Suspense fallback={null}>
@@ -7538,6 +7541,7 @@ export function TaskDetailSurface({ conversation, tasksTab, embeddedPanel }: {
     documentDeepLink,
     taskInterfaceSettingsLoaded,
     taskChatShellEnabled,
+    hasManualTaskPlugin,
     taskDocumentEditor,
     currentUserId,
     coordinatorWorkspaceEnabled,
@@ -10529,13 +10533,13 @@ export function TaskDetailSurface({ conversation, tasksTab, embeddedPanel }: {
           {!isEmbeddedPanel ? <Sheet open={mobilePropsOpen} onOpenChange={setMobilePropsOpen}>
             <SheetContent
               side={
-                taskChatShellEnabled
+                (taskChatShellEnabled || hasManualTaskPlugin)
                   ? "bottom"
                   : documentDeepLink?.documentKey === "plan"
                     ? "right"
                     : "bottom"
               }
-              showCloseButton={!taskChatShellEnabled}
+              showCloseButton={!(taskChatShellEnabled || hasManualTaskPlugin)}
               onCloseAutoFocus={(event) => {
                 if (pendingFocusDecisionOnSheetCloseRef.current) {
                   pendingFocusDecisionOnSheetCloseRef.current = false;
@@ -10544,21 +10548,21 @@ export function TaskDetailSurface({ conversation, tasksTab, embeddedPanel }: {
                 }
               }}
               className={cn(
-                taskChatShellEnabled
+                (taskChatShellEnabled || hasManualTaskPlugin)
                   ? "mobile-task-side-panel inset-0 h-dvh max-h-dvh w-full max-w-none gap-0 border-0 p-0 pt-(--sz-safe-top) pb-(--sz-safe-bottom)"
                   : documentDeepLink?.documentKey === "plan"
                     ? "inset-0 h-dvh w-screen max-w-none gap-0 border-0 p-0 sm:max-w-none"
                     : "max-h-(--sz-85dvh) pb-(--sz-safe-bottom)",
               )}
               data-testid={
-                taskChatShellEnabled
+                (taskChatShellEnabled || hasManualTaskPlugin)
                   ? "mobile-task-side-panel"
                   : documentDeepLink?.documentKey === "plan"
                     ? "mobile-plan-panel"
                     : undefined
               }
             >
-              {taskChatShellEnabled ? (
+              {taskChatShellEnabled || hasManualTaskPlugin ? (
                 <>
                   <SheetHeader className="sr-only">
                     <SheetTitle>Task side panel</SheetTitle>
@@ -10708,7 +10712,11 @@ export function TaskDetailSurface({ conversation, tasksTab, embeddedPanel }: {
               companyId={issue.companyId}
               promptOpen={fileViewerPromptOpen}
               onPromptOpenChange={setFileViewerPromptOpen}
-              useSidePanel={taskChatShellEnabled}
+              useSidePanel={
+                taskChatShellEnabled ||
+                (hasManualTaskPlugin &&
+                  (isMobile ? mobilePropsOpen : panelVisible && !suppressPanelUntilPlan))
+              }
             />
           ) : null}
           {!isEmbeddedPanel && !taskChatShellEnabled ? <ScrollToBottom /> : null}
