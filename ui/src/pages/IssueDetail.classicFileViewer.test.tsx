@@ -61,18 +61,18 @@ it("keeps the file sheet for Classic issues whose side panel is hidden", async (
   window.localStorage.setItem("paperclip:panel-visible", "false");
   testState.pluginSlots = [ISSUE_VIEW_SLOT];
   await renderClassicBrowse();
-  expect(document.querySelectorAll('[data-testid="file-viewer-sheet-sentinel"]')).toHaveLength(1);
+  await vi.waitFor(() => expect(document.querySelectorAll('[data-testid="file-viewer-sheet-sentinel"]')).toHaveLength(1));
 });
 
 it("keeps the file sheet on Classic mobile while the side panel sheet is closed", async () => {
   testState.pluginSlots = [ISSUE_VIEW_SLOT];
   await renderClassicBrowse({ mobile: true });
   expect(document.querySelector('[data-testid="task-side-panel-sentinel"]')).toBeNull();
-  expect(document.querySelectorAll('[data-testid="file-viewer-sheet-sentinel"]')).toHaveLength(1);
+  await vi.waitFor(() => expect(document.querySelectorAll('[data-testid="file-viewer-sheet-sentinel"]')).toHaveLength(1));
 });
 
 it("keeps the file sheet for Classic issues without a side-panel view", async () => {
   await renderClassicBrowse();
   expect(document.querySelector('[data-testid="task-side-panel-sentinel"]')).toBeNull();
-  expect(document.querySelectorAll('[data-testid="file-viewer-sheet-sentinel"]')).toHaveLength(1);
+  await vi.waitFor(() => expect(document.querySelectorAll('[data-testid="file-viewer-sheet-sentinel"]')).toHaveLength(1));
 });
