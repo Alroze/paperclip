@@ -133,6 +133,8 @@ const OPERATION_CAPABILITIES: Record<string, readonly PluginCapability[]> = {
   "secrets.resolve": ["secrets.read-ref"],
   "connections.list": ["connectors.provide"],
   "connections.getCredential": ["connections.credentials.read"],
+  "storageBackends.get": ["storage.backends.provide"],
+  "storageBackends.prepareSnapshotTarget": ["storage.backends.provide"],
 
   // Agent tools
   "agent.tools.register": ["agent.tools.register"],

@@ -1,6 +1,9 @@
 import type {
   Project,
   ProjectAccessMember,
+  ProjectContextInput,
+  ProjectContextItem,
+  ProjectContextUploadResponse,
   ProjectRepositoryOptions,
   ProjectGitSourceProvider,
   ProjectEnvironmentOptions,
@@ -11,6 +14,12 @@ import type {
 } from "@paperclipai/shared";
 import { api, type RequestOptions } from "./client";
 import { sanitizeWorkspaceRuntimeControlTarget } from "./workspace-runtime-control";
+
+export interface ProjectContextPage {
+  items: ProjectContextItem[];
+  hasMore: boolean;
+  nextOffset: number | null;
+}
 
 function withCompanyScope(path: string, companyId?: string) {
   if (!companyId) return path;
@@ -30,8 +39,25 @@ export const projectsApi = {
   gitAuthorizationOptions: (companyId: string) => api.get<ProjectGitAuthorization["options"]>(`/companies/${companyId}/project-git-authorizations`),
   gitAuthorization: (id: string) => api.get<ProjectGitAuthorization>(projectPath(id, undefined, "/git-authorization")),
   setGitAuthorization: (id: string, grantId: string | null) => api.put<ProjectGitAuthorization>(projectPath(id, undefined, "/git-authorization"), { grantId }),
-  repositoryOptions: (companyId: string) => api.get<ProjectRepositoryOptions>(`/companies/${companyId}/project-repositories`),
-  setRepositories: (id: string, repositoryIds: string[], gitAuthorizationGrantId?: string, defaultRepositoryId?: string) => api.put<Project>(projectPath(id, undefined, "/repositories"), { repositoryIds, ...(gitAuthorizationGrantId ? { gitAuthorizationGrantId } : {}), ...(defaultRepositoryId ? { defaultRepositoryId } : {}) }),
+  repositoryOptions: (companyId: string, options?: { refresh?: boolean }) =>
+    api.get<ProjectRepositoryOptions>(
+      options?.refresh
+        ? `/companies/${companyId}/project-repositories?refresh=true`
+        : `/companies/${companyId}/project-repositories`,
+    ),
+  setRepositories: (
+    id: string,
+    repositoryIds: string[],
+    gitAuthorizationGrantId?: string,
+    defaultRepositoryId?: string,
+    repositoryRefs?: Record<string, string>,
+  ) =>
+    api.put<Project>(projectPath(id, undefined, "/repositories"), {
+      repositoryIds,
+      ...(gitAuthorizationGrantId ? { gitAuthorizationGrantId } : {}),
+      ...(defaultRepositoryId ? { defaultRepositoryId } : {}),
+      ...(repositoryRefs ? { repositoryRefs } : {}),
+    }),
   gitSourceProviders: (companyId: string) => api.get<ProjectGitSourceProvider[]>(`/companies/${companyId}/git-source-providers`),
   setGitSources: (id: string, sources: Array<{ url: string; name?: string; providerKey?: string }>, defaultUrl?: string) =>
     api.put<Project>(projectPath(id, undefined, "/git-sources"), { sources, ...(defaultUrl ? { defaultUrl } : {}) }),
@@ -90,5 +116,64 @@ export const projectsApi = {
     ),
   removeWorkspace: (projectId: string, workspaceId: string, companyId?: string) =>
     api.delete<ProjectWorkspace>(projectPath(projectId, companyId, `/workspaces/${encodeURIComponent(workspaceId)}`)),
+  uploadDraftContextFile: async (companyId: string, file: File, relativePath?: string | null) => {
+    const buffer = await file.arrayBuffer();
+    const safeFile = new File([buffer], file.name, { type: file.type });
+    const form = new FormData();
+    if (relativePath) form.append("relativePath", relativePath);
+    form.append("file", safeFile);
+    return api.postForm<ProjectContextUploadResponse>(
+      `/companies/${encodeURIComponent(companyId)}/project-context/uploads`,
+      form,
+    );
+  },
+  listContext: (projectId: string, companyId?: string, options?: RequestOptions) =>
+    options
+      ? api.get<ProjectContextItem[]>(projectPath(projectId, companyId, "/context"), options)
+      : api.get<ProjectContextItem[]>(projectPath(projectId, companyId, "/context")),
+  listContextPage: (
+    projectId: string,
+    params?: { limit?: number; offset?: number },
+    companyId?: string,
+    options?: RequestOptions,
+  ) => {
+    const search = new URLSearchParams({ view: "paged" });
+    if (params?.limit != null) search.set("limit", String(params.limit));
+    if (params?.offset != null && params.offset > 0) search.set("offset", String(params.offset));
+    if (companyId) search.set("companyId", companyId);
+    const path = `/projects/${encodeURIComponent(projectId)}/context?${search.toString()}`;
+    return options
+      ? api.get<ProjectContextPage>(path, options)
+      : api.get<ProjectContextPage>(path);
+  },
+  uploadProjectContextFile: async (
+    projectId: string,
+    file: File,
+    relativePath?: string | null,
+    companyId?: string,
+  ) => {
+    const buffer = await file.arrayBuffer();
+    const safeFile = new File([buffer], file.name, { type: file.type });
+    const form = new FormData();
+    if (relativePath) form.append("relativePath", relativePath);
+    form.append("file", safeFile);
+    return api.postForm<ProjectContextItem>(
+      projectPath(projectId, companyId, "/context/files"),
+      form,
+    );
+  },
+  addContextLinks: (projectId: string, context: ProjectContextInput, companyId?: string) =>
+    api.post<ProjectContextItem[]>(projectPath(projectId, companyId, "/context/links"), context),
+  removeContextItem: (projectId: string, itemId: string, companyId?: string) =>
+    api.delete<{ id: string; removed: boolean }>(
+      projectPath(projectId, companyId, `/context/${encodeURIComponent(itemId)}`),
+    ),
+  removeContextFolder: (projectId: string, folder: string, companyId?: string) => {
+    const search = new URLSearchParams({ folder });
+    if (companyId) search.set("companyId", companyId);
+    return api.delete<{ folder: string; removed: boolean; deletedCount: number }>(
+      `/projects/${encodeURIComponent(projectId)}/context/folders?${search.toString()}`,
+    );
+  },
   remove: (id: string, companyId?: string) => api.delete<Project>(projectPath(id, companyId)),
 };
