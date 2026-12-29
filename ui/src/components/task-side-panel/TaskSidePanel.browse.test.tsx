@@ -31,7 +31,7 @@ vi.mock("@/lib/router", () => ({
     to: string; children?: ReactNode; disableIssueQuicklook?: boolean; issuePrefetch?: unknown; state?: unknown;
   }) => <a href={to} {...props}>{children}</a>,
 }));
-vi.mock("@/plugins/slots", () => ({ PluginSlotMount: () => null }));
+vi.mock("@/plugins/slots", () => ({ PluginSlotMount: () => null, usePluginSlots: () => ({ slots: [], isLoading: false }) }));
 const selectedCompany = vi.hoisted(() => ({ current: null as { selectedCompanyId: string } | null }));
 vi.mock("@/context/CompanyContext", async (importActual) => ({
   ...(await importActual<typeof import("@/context/CompanyContext")>()),

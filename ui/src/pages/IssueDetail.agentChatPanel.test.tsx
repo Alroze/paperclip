@@ -168,7 +168,7 @@ vi.mock("@/hooks/useCoordinatorWorkspaceEnabled", () => ({
 const NO_SLOTS = vi.hoisted(() => ({ slots: [] as unknown[], launchers: [] as unknown[] }));
 
 vi.mock("@/plugins/slots", () => ({
-  usePluginSlots: () => NO_SLOTS,
+  usePluginSlots: () => ({ slots: NO_SLOTS.slots, isLoading: false }),
   PluginSlotOutlet: () => null,
   PluginSlotMount: () => null,
 }));
