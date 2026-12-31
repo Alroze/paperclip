@@ -1,0 +1,226 @@
+name: Exact head CI
+run-name: Exact head CI @ ${{ inputs.target_sha || github.sha }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_sha:
+        description: "Full 40-hex commit SHA to verify (empty: the dispatched ref's SHA)"
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: exact-head-ci-${{ inputs.target_sha || github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      sha: ${{ steps.sha.outputs.sha }}
+    steps:
+      - id: sha
+        env:
+          TARGET_SHA: ${{ inputs.target_sha || github.sha }}
+        run: |
+          if [[ ! "$TARGET_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::target_sha must be 40 lowercase hex characters"
+            exit 1
+          fi
+          echo "sha=$TARGET_SHA" >> "$GITHUB_OUTPUT"
+
+  check:
+    name: ${{ matrix.name }}
+    needs: resolve
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ matrix.minutes + 15 }}
+    env:
+      PAPERCLIP_CI_FULL: "1"
+      # pr.yml runs get one Vitest retry; the default for other workflow names is 0.
+      PAPERCLIP_VITEST_RETRY: "1"
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: static policy
+            minutes: 15
+            run: |
+              base="$(git merge-base HEAD origin/master)"
+              node .github/scripts/check-pr-migration-order.mjs "$base" "$(git rev-parse HEAD)"
+              node scripts/check-docker-deps-stage.mjs
+              pnpm check:node-version
+              node scripts/check-no-git-push.mjs
+              pnpm check:module-boundaries
+              node scripts/check-query-error-rendering.mjs --enforce --summary
+              node scripts/check-test-budget.mjs --base "$base"
+              pnpm check:token-gates
+              node scripts/release-package-map.mjs check
+              mapfile -t changed < <(git diff --name-only "$base...HEAD")
+              PAPERCLIP_RELEASE_BOOTSTRAP_BASE_SHA="$base" node scripts/check-release-package-bootstrap.mjs "${changed[@]}"
+              node scripts/ci-profile/node-test.mjs \
+                scripts/docker-deps-postinstall.test.mjs \
+                scripts/check-no-git-push.test.mjs \
+                scripts/check-module-boundaries.test.mjs \
+                scripts/check-query-error-rendering.test.mjs \
+                scripts/check-test-budget.test.mjs \
+                '.github/scripts/tests/*.test.mjs' \
+                scripts/__tests__/run-vitest-stable-shard.test.mjs \
+                scripts/__tests__/run-vitest-stable-pr-mode.test.mjs \
+                scripts/__tests__/e2e-shard.test.mjs \
+                scripts/__tests__/release-verify-workflow.test.mjs \
+                scripts/__tests__/eval-schedule-monitor.test.mjs \
+                scripts/__tests__/prepare-runner-release-image.test.mjs \
+                scripts/__tests__/merge-queue-checks-workflow.test.mjs \
+                scripts/__tests__/build-standalone-concurrency.test.mjs \
+                scripts/cloud-source-verification.test.mjs \
+                scripts/cloud-readiness-runner-loss.test.mjs \
+                scripts/standard-image-contract.test.mjs \
+                scripts/reuse-canary-image.test.mjs \
+                scripts/github-actions-rate-limit.test.mjs \
+                scripts/docker-image-metadata.test.mjs \
+                scripts/verify-canary-provenance.test.mjs \
+                scripts/merge-group-image.test.mjs \
+                scripts/application-node-policy.test.mjs \
+                scripts/ci/merge-queue-health.test.mjs \
+                scripts/ci/vitest-retry.test.mjs
+          - { name: typecheck + release registry, minutes: 30, run: node scripts/ci-typecheck-lane.mjs }
+
+          - { name: server 1/8, minutes: 30, run: "pnpm test:run:general -- --group general-server-without-chat --shard-index 0 --shard-count 8" }
+          - { name: server 2/8, minutes: 30, run: "pnpm test:run:general -- --group general-server-without-chat --shard-index 1 --shard-count 8" }
+          - { name: server 3/8, minutes: 30, run: "pnpm test:run:general -- --group general-server-without-chat --shard-index 2 --shard-count 8" }
+          - { name: server 4/8, minutes: 30, run: "pnpm test:run:general -- --group general-server-without-chat --shard-index 3 --shard-count 8" }
+          - { name: server 5/8, minutes: 30, run: "pnpm test:run:general -- --group general-server-without-chat --shard-index 4 --shard-count 8" }
+          - { name: server 6/8, minutes: 30, run: "pnpm test:run:general -- --group general-server-without-chat --shard-index 5 --shard-count 8" }
+          - { name: server 7/8, minutes: 30, run: "pnpm test:run:general -- --group general-server-without-chat --shard-index 6 --shard-count 8" }
+          - { name: server 8/8, minutes: 30, run: "pnpm test:run:general -- --group general-server-without-chat --shard-index 7 --shard-count 8" }
+          - { name: chat, minutes: 30, run: "pnpm test:run:general -- --group general-chat --shard-index 0 --shard-count 1" }
+          - { name: workspaces-a, minutes: 30, run: "pnpm test:run:general -- --group general-workspaces-a --shard-index 0 --shard-count 1" }
+          - { name: workspaces-b, minutes: 30, run: "pnpm test:run:general -- --group general-workspaces-b --shard-index 0 --shard-count 1" }
+          - { name: workspaces-c, minutes: 30, run: "pnpm test:run:general -- --group general-workspaces-c" }
+
+          - { name: serialized 1/4, minutes: 30, run: "pnpm test:run:serialized -- --shard-index 0 --shard-count 4" }
+          - { name: serialized 2/4, minutes: 30, run: "pnpm test:run:serialized -- --shard-index 1 --shard-count 4" }
+          - { name: serialized 3/4, minutes: 30, run: "pnpm test:run:serialized -- --shard-index 2 --shard-count 4" }
+          - { name: serialized 4/4, minutes: 30, run: "pnpm test:run:serialized -- --shard-index 3 --shard-count 4" }
+
+          - { name: runner static, minutes: 30, run: "pnpm --filter @paperclipai/paperclip-runner check:static" }
+          - { name: runner rust, minutes: 30, run: "pnpm --filter @paperclipai/paperclip-runner check:runner" }
+          - { name: runner vitest 1/3, minutes: 30, run: "pnpm --filter @paperclipai/paperclip-runner test:typescript:vitest --package-lane=1/3" }
+          - { name: runner vitest 2/3, minutes: 30, run: "pnpm --filter @paperclipai/paperclip-runner test:typescript:vitest --package-lane=2/3" }
+          - { name: runner vitest 3/3, minutes: 30, run: "pnpm --filter @paperclipai/paperclip-runner test:typescript:vitest --package-lane=3/3" }
+          - { name: runner native server, minutes: 30, run: "pnpm --filter @paperclipai/paperclip-runner test:typescript:vitest --native-server" }
+          - { name: runner support 1/2, minutes: 30, run: "node tests/runner-e2e/run-unit.mjs --shard-index 0 --shard-count 2" }
+          - { name: runner support 2/2, minutes: 30, run: "node tests/runner-e2e/run-unit.mjs --shard-index 1 --shard-count 2" }
+
+          - name: build
+            minutes: 35
+            run: |
+              pnpm --filter @paperclipai/paperclip-runner build:issue-thread
+              pnpm build
+              pnpm --filter @paperclipai/server build:runtime
+              scripts/server-boot-smoke.sh node server/dist-runtime/index.mjs
+          - name: sandbox providers
+            minutes: 20
+            run: |
+              ulimit -c 0
+              node scripts/test-sandbox-providers.mjs
+          - name: docker context integrity
+            docker: true
+            minutes: 20
+            run: |
+              node --test scripts/docker-compose-secrets.test.mjs
+              docker buildx build --file .github/docker-context-checks.Dockerfile .
+              docker buildx build --file Dockerfile --target tailscale-client .
+
+          - { name: e2e 1/4, e2e: true, minutes: 30, run: 'specs="$(node scripts/e2e-shard.mjs --shard-index 0 --shard-count 4)"; pnpm run test:e2e $specs' }
+          - { name: e2e 2/4, e2e: true, minutes: 30, run: 'specs="$(node scripts/e2e-shard.mjs --shard-index 1 --shard-count 4)"; pnpm run test:e2e $specs' }
+          - { name: e2e 3/4, e2e: true, minutes: 30, run: 'specs="$(node scripts/e2e-shard.mjs --shard-index 2 --shard-count 4)"; pnpm run test:e2e $specs' }
+          - { name: e2e 4/4, e2e: true, minutes: 30, run: 'specs="$(node scripts/e2e-shard.mjs --shard-index 3 --shard-count 4)"; pnpm run test:e2e $specs' }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify exact head
+        env:
+          EXPECTED_SHA: ${{ needs.resolve.outputs.sha }}
+        run: |
+          actual="$(git rev-parse HEAD)"
+          if [[ "$actual" != "$EXPECTED_SHA" ]]; then
+            echo "::error::Checked out $actual, expected $EXPECTED_SHA"
+            exit 1
+          fi
+          echo "Verifying \`$actual\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+
+      - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
+        with:
+          version: 9.15.4
+          run_install: false
+
+      - name: Install dependencies
+        timeout-minutes: 10
+        run: |
+          pnpm install --frozen-lockfile
+          node scripts/ensure-workspace-package-links.mjs
+          node scripts/ensure-plugin-build-deps.mjs
+          # Historical source commits that some tests read.
+          git fetch --no-tags origin 2a8a99e4a5f69aa803b3f10b982f583e75a87042 16ef1a5744b23bb043a8b286e6288921da1de98f
+
+      - if: matrix.docker
+        uses: docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e # v4
+
+      - if: matrix.docker
+        uses: docker/setup-compose-action@54042514f505b273907334ae2b9cdbb9a0213c1a # v2
+        with:
+          version: v5.5.1
+
+      - name: Prepare e2e instance
+        if: matrix.e2e
+        run: |
+          google-chrome --version
+          mkdir -p ~/.paperclip/instances/default
+          cat > ~/.paperclip/instances/default/config.json <<'CONF'
+          {
+            "$meta": { "version": 1, "updatedAt": "2026-01-01T00:00:00.000Z", "source": "onboard" },
+            "database": { "mode": "embedded-postgres" },
+            "logging": { "mode": "file" },
+            "server": { "deploymentMode": "local_trusted", "host": "127.0.0.1", "port": 3100 },
+            "auth": { "baseUrlMode": "auto" },
+            "storage": { "provider": "local_disk" },
+            "secrets": { "provider": "local_encrypted", "strictMode": false }
+          }
+          CONF
+          echo "PAPERCLIP_E2E_SKIP_LLM=true" >> "$GITHUB_ENV"
+          echo "PAPERCLIP_PLAYWRIGHT_CHANNEL=chrome" >> "$GITHUB_ENV"
+
+      - name: Run check
+        timeout-minutes: ${{ matrix.minutes }}
+        env:
+          CHECK: ${{ matrix.run }}
+        run: bash -euo pipefail -c "$CHECK"
+
+  verify:
+    name: exact-head verify
+    if: always()
+    needs: [resolve, check]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          SHA: ${{ needs.resolve.outputs.sha }}
+          RESOLVE: ${{ needs.resolve.result }}
+          CHECK: ${{ needs.check.result }}
+        run: |
+          echo "Target \`$SHA\`: resolve=$RESOLVE, checks=$CHECK" >> "$GITHUB_STEP_SUMMARY"
+          [[ "$RESOLVE" == success && "$CHECK" == success ]]
