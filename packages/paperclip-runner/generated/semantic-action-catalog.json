@@ -3062,7 +3062,7 @@
       "planning",
       "skill_test"
     ],
-    "description": "List the company's routines (recurring work an agent runs on a schedule, webhook or request) with their agent, project, responsible person, schedules and last run. Filter by words, status, agent, project, person, a responsibility, or unfiled for routines under no responsibility; every filter applies before the limit.",
+    "description": "List the company's routines (recurring work an agent runs on a schedule, webhook or request) with their agent, project, responsible person, schedules, last run and any task still running from an earlier start (activeTask). Filter by words, status, agent, project, person, a responsibility, or unfiled for routines under no responsibility; every filter applies before the limit.",
     "effect": "read",
     "inputSchema": {
       "additionalProperties": false,
@@ -3132,7 +3132,7 @@
     "allowedModes": [
       "standard"
     ],
-    "description": "Update a routine's title, instructions, agent, project, status, schedule, event triggers, or responsibility. You may change your own routines, and those the person who directed your run is responsible for.",
+    "description": "Update a routine's title, instructions, agent, project, status, schedule, event triggers, or responsibility. You may change your own routines, and those the person who directed your run is responsible for. Pausing stops new runs only: a task that the routine already started keeps running. The result returns it as activeTask; when it is not null, tell the person and link it.",
     "effect": "write",
     "inputSchema": {
       "additionalProperties": false,
@@ -3247,6 +3247,8 @@
         "category": {
           "description": "Filter by template category.",
           "enum": [
+            "management",
+            "coding",
             "chief-of-staff",
             "engineering",
             "quality-ops",
@@ -3256,7 +3258,7 @@
           "type": "string"
         },
         "connection": {
-          "description": "Filter by connection service (github, slack, sentry, discord, plain).",
+          "description": "Filter by connection service (for example github or slack).",
           "maxLength": 100,
           "minLength": 1,
           "type": "string"
@@ -3499,7 +3501,7 @@
       "additionalProperties": false,
       "properties": {
         "category": {
-          "description": "Optional category: chief-of-staff, engineering, quality-ops, support, or community.",
+          "description": "Optional category: management, coding, chief-of-staff, engineering, quality-ops, support, or community.",
           "type": "string"
         },
         "defaultSchedule": {
@@ -4200,6 +4202,14 @@
         },
         "title": {
           "type": "string"
+        },
+        "updateAttachments": {
+          "description": "Attachment metadata updates: each { attachmentId? or assetId?, column?, metadata: Record<string, string|number|boolean|null>, merge?: boolean }.",
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -4245,6 +4255,11 @@
         "expectedGeneration": {
           "minimum": 1,
           "type": "integer"
+        },
+        "metadata": {
+          "additionalProperties": true,
+          "description": "Optional per-file metadata (e.g. { role, label, notes, ...customScalars }).",
+          "type": "object"
         },
         "path": {
           "description": "Workspace-relative or authorized task file path to upload.",

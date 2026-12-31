@@ -547,7 +547,7 @@ export function Browse({ renderAccountDetails = (connection) => connection.conne
   const assistantConnections = useAssistantConnections();
   const tailscaleConnections = useTailscaleConnections(selectedCompanyId);
   const { userId: viewingUserId, settled: identitySettled } = useAccountIdentity();
-  const { enabled: chatConnectorsEnabled, microsoftTeamsBotEnabled } = useChatConnectorsEnabled();
+  const { enabled: chatConnectorsEnabled, microsoftTeamsBotEnabled, telegramBotEnabled } = useChatConnectorsEnabled();
   const connectorAvailability = useConnectorAvailability();
   const googleWorkspaceConnectorEnabled = connectorAvailability.enabled(getConnectableAppDefinition("google-workspace"));
   const health = useDeploymentHealth();
@@ -766,11 +766,11 @@ export function Browse({ renderAccountDetails = (connection) => connection.conne
     if (!connectorEnabled(entry)) return false;
     const definition = getAppStoreDefinition(appDefinitionSlug(entry));
     return (
-      chatProviderVisible(appDefinitionSlug(entry), chatConnectorsEnabled, microsoftTeamsBotEnabled) ||
+      chatProviderVisible(appDefinitionSlug(entry), chatConnectorsEnabled, microsoftTeamsBotEnabled, telegramBotEnabled) ||
       !definition?.methods.some((method) => method.purpose === "channel") ||
       appSupportsToolCatalogSetup(definition)
     );
-  }), [galleryQuery.data, connectorEnabled, chatConnectorsEnabled, microsoftTeamsBotEnabled]);
+  }), [galleryQuery.data, connectorEnabled, chatConnectorsEnabled, microsoftTeamsBotEnabled, telegramBotEnabled]);
   const userProfileById = useMemo(
     () => buildCompanyUserProfileMap(userDirectoryQuery.data?.users),
     [userDirectoryQuery.data],
@@ -822,7 +822,7 @@ export function Browse({ renderAccountDetails = (connection) => connection.conne
         slug,
         name: appDefinitionName(entry),
         description:
-          !chatProviderVisible(slug, chatConnectorsEnabled, microsoftTeamsBotEnabled) && chatProviderForSlug(slug)
+          !chatProviderVisible(slug, chatConnectorsEnabled, microsoftTeamsBotEnabled, telegramBotEnabled) && chatProviderForSlug(slug)
             ? appCopyFor(slug).tagline
             : appDefinitionDescription(entry),
         brandKey: slug,
@@ -838,7 +838,7 @@ export function Browse({ renderAccountDetails = (connection) => connection.conne
       const { slug } = definition;
       if (
         connectorEnabled(definition) &&
-        chatProviderVisible(slug, chatConnectorsEnabled, microsoftTeamsBotEnabled) &&
+        chatProviderVisible(slug, chatConnectorsEnabled, microsoftTeamsBotEnabled, telegramBotEnabled) &&
         !rowsBySlug.has(slug)
       ) {
         rowsBySlug.set(slug, createChatPluginRow(slug, definition));
@@ -922,7 +922,7 @@ export function Browse({ renderAccountDetails = (connection) => connection.conne
     for (const endpoint of chatEndpointsQuery.data ?? []) {
       if (
         endpoint.status === "archived" ||
-        !chatProviderVisible(endpoint.provider, chatConnectorsEnabled, microsoftTeamsBotEnabled)
+        !chatProviderVisible(endpoint.provider, chatConnectorsEnabled, microsoftTeamsBotEnabled, telegramBotEnabled)
       ) continue;
       const definition = chatPluginDefinition(endpoint.provider);
       const slug = definition?.slug ?? endpoint.provider;
@@ -966,6 +966,7 @@ export function Browse({ renderAccountDetails = (connection) => connection.conne
             {
               enableChatConnectors: chatConnectorsEnabled,
               enableMicrosoftTeamsBot: microsoftTeamsBotEnabled,
+              enableTelegramBot: telegramBotEnabled,
             },
             {
               overrides: nativeConnectorYieldOverrides,
@@ -1036,6 +1037,7 @@ export function Browse({ renderAccountDetails = (connection) => connection.conne
     chatEndpointsQuery.data,
     chatConnectorsEnabled,
     microsoftTeamsBotEnabled,
+    telegramBotEnabled,
     connectorEnabled,
     connectionsQuery.data,
     tailscaleConnections.data,
@@ -1160,6 +1162,7 @@ export function Browse({ renderAccountDetails = (connection) => connection.conne
       preselectedAgentId={preselectedChatAgentId}
       chatConnectorsEnabled={chatConnectorsEnabled}
       microsoftTeamsBotEnabled={microsoftTeamsBotEnabled}
+      telegramBotEnabled={telegramBotEnabled}
       setupEnabled={setupEnabledFor(row)}
       onConnectAggregator={connectAggregator}
       onManageAggregator={(app, connectionId) => setAggregatorToManage({ app, connectionId })}
@@ -1175,7 +1178,7 @@ export function Browse({ renderAccountDetails = (connection) => connection.conne
   );
   const connectActionFor = (row: ConnectorRowModel) => {
     if (row.networkConnections || !setupEnabledFor(row)) return null;
-    const action = connectorAction(row, chatProviderVisible(row.slug, chatConnectorsEnabled, microsoftTeamsBotEnabled), preselectedChatAgentId);
+    const action = connectorAction(row, chatProviderVisible(row.slug, chatConnectorsEnabled, microsoftTeamsBotEnabled, telegramBotEnabled), preselectedChatAgentId);
     const waitingForAggregatorGateways = Boolean(row.aggregatorApp) && !connectionsReady;
     return {
       label: action.label,
@@ -1460,6 +1463,7 @@ export function ConnectorCard({
   preselectedAgentId,
   chatConnectorsEnabled,
   microsoftTeamsBotEnabled = false,
+  telegramBotEnabled,
   setupEnabled = true,
   onConnectAggregator,
   onManageAggregator,
@@ -1485,6 +1489,7 @@ export function ConnectorCard({
   preselectedAgentId?: string | null;
   chatConnectorsEnabled: boolean;
   microsoftTeamsBotEnabled?: boolean;
+  telegramBotEnabled?: boolean;
   setupEnabled?: boolean;
   onConnectAggregator?: (app: AggregatorAppCatalogEntry) => void;
   onManageAggregator?: (app: AggregatorAppCatalogEntry, connectionId?: string) => void;
@@ -1508,7 +1513,7 @@ export function ConnectorCard({
   }, [defaultExpanded, searchQuery]);
   const action = connectorAction(
     row,
-    chatProviderVisible(row.slug, chatConnectorsEnabled, microsoftTeamsBotEnabled),
+    chatProviderVisible(row.slug, chatConnectorsEnabled, microsoftTeamsBotEnabled, telegramBotEnabled),
     preselectedAgentId,
   );
   const upstreamAccounts = (row.upstreamApps ?? []).flatMap(snapshot => {

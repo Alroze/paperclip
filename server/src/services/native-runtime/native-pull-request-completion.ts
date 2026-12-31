@@ -1,4 +1,4 @@
-import { and, eq, inArray, ne } from "drizzle-orm";
+import { and, eq, inArray, ne, sql } from "drizzle-orm";
 import { agents, heartbeatRuns, issues, issueWorkProducts, nativeRunFinalizations, nativeRunResults, projects, type Db } from "@paperclipai/db";
 import { isConversation } from "../agent-conversations.js";
 import {
@@ -88,10 +88,11 @@ function isLowTrustProposedDraftPullRequestProduct(
 }
 
 export async function nativePullRequestCompletionReferences(db: Db, binding: Binding, result: unknown): Promise<NativePullRequestCompletionReference[]> {
+  const conversation = sql`${issues.conversationAgentId} is not null and nullif(${issues.conversationUserId}, '') is not null`;
   const sourceQuery = db.select({
     issue: issues,
-    context: heartbeatRuns.contextSnapshot,
-    resultJson: heartbeatRuns.resultJson,
+    context: sql`case when ${conversation} then null else ${heartbeatRuns.contextSnapshot} end`.mapWith(heartbeatRuns.contextSnapshot),
+    resultJson: sql`case when ${conversation} then null else ${heartbeatRuns.resultJson} end`.mapWith(heartbeatRuns.resultJson),
     agentId: heartbeatRuns.agentId,
   }).from(issues)
     .innerJoin(heartbeatRuns, and(eq(heartbeatRuns.id, binding.runId), eq(heartbeatRuns.companyId, binding.companyId),
